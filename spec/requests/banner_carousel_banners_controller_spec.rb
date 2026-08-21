@@ -170,9 +170,9 @@ RSpec.describe BannerCarousel::BannersController do
       expect(response).to have_http_status(:ok)
 
       get "/banner-carousel/banners.json"
+      # The public endpoint must not serve the stale order from cache.
       expect(response.parsed_body["banners"].map { |b| b["id"] }).to eq(
         [second.id, first.id],
-        "the public endpoint must not serve the stale order from cache"
       )
     end
 

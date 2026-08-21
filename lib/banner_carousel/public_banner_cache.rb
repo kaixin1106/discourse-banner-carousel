@@ -11,7 +11,7 @@ module BannerCarousel
   # once per request. The cache is swept whenever a banner is written; upload
   # security flips that happen outside this plugin are bounded by the TTL.
   module PublicBannerCache
-    CACHE_KEY = "banner_carousel/public-payload/1"
+    CACHE_KEY = "banner_carousel/public-payload/2"
     TTL_SECONDS = 60
     MESSAGE_CHANNEL = "/discourse-banner-carousel/changed"
 
@@ -38,10 +38,13 @@ module BannerCarousel
     def build
       banners = Banner.includes(:upload, :mobile_upload).enabled_now.ordered.to_a
       upload_cache = Banner.upload_lookup_cache_for(banners)
+      # ApplicationSerializer#as_json emits SYMBOL keys, while the route filter
+      # and the no-route fallback read these hashes with STRING keys —
+      # normalize once here so both shapes agree.
       serialized =
         banners
           .select { |banner| banner.publicly_publishable?(upload_cache) }
-          .map { |banner| BannerSerializer.new(banner, root: false).as_json }
+          .map { |banner| BannerSerializer.new(banner, root: false).as_json.deep_stringify_keys }
 
       {
         banners: serialized,
