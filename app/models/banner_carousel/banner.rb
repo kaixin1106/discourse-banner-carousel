@@ -69,7 +69,9 @@ module BannerCarousel
       allowed_scope =
         case route
         when "home", "discovery.latest", "discovery.index"
-          %w[all home]
+          # The homepage is also a topic-list page (e.g. Latest), so banners
+          # scoped to `discovery` must be visible on the homepage too.
+          %w[all home discovery]
         when "discovery"
           %w[all discovery]
         when "category", "discovery.categories", "discovery.subcategories"

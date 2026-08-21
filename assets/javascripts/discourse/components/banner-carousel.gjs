@@ -365,7 +365,12 @@ export default class BannerCarousel extends Component {
   }
 
   matchesRoute(banner) {
-    return banner.page_scope === "all" || banner.page_scope === this.routeScope;
+    if (banner.page_scope === "all" || banner.page_scope === this.routeScope) {
+      return true;
+    }
+    // The homepage (routeScope === "home") is also a topic-list page, so a
+    // banner scoped to `discovery` must still show on the homepage.
+    return this.routeScope === "home" && banner.page_scope === "discovery";
   }
 
   <template>

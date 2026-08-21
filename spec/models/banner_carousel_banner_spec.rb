@@ -335,12 +335,16 @@ RSpec.describe BannerCarousel::Banner do
       )
     end
 
-    it "accepts explicit page-scope names used by API clients" do
+    it "treats the homepage as also a topic-list page" do
       home_banner = described_class.create!(build_banner(page_scope: "home").attributes)
       discovery_banner =
         described_class.create!(build_banner(page_scope: "discovery").attributes)
 
-      expect(described_class.for_route(route_name: "home").pluck(:id)).to eq([home_banner.id])
+      # The homepage (Latest) is a topic-list page too, so a `home` request must
+      # include discovery banners alongside home banners.
+      expect(described_class.for_route(route_name: "home").pluck(:id)).to eq(
+        [home_banner.id, discovery_banner.id],
+      )
       expect(described_class.for_route(route_name: "discovery").pluck(:id)).to eq(
         [discovery_banner.id],
       )
