@@ -1,0 +1,55 @@
+en:
+  admin_js:
+    admin:
+      site_settings:
+        categories:
+          discourse_banner_carousel: "Banner carousel"
+  js:
+    discourse_banner_carousel:
+      carousel_label: "Site banners"
+      previous: "Previous banner"
+      next: "Next banner"
+      pause: "Pause banner rotation"
+      play: "Resume banner rotation"
+      slide: "Banner %{number}"
+      slide_position: "Banner %{number} of %{total}"
+      animation_modes:
+        overlay: "Overlay"
+        slide: "Slide"
+      animation_easings:
+        gentle: "Gentle"
+        smooth: "Smooth"
+        snappy: "Snappy"
+        linear: "Linear"
+      admin:
+        title: "Banner carousel"
+        description: "Create and schedule banners shown above the site layout."
+        add: "Add banner"
+        edit: "Edit banner"
+        save: "Save banner"
+        delete: "Delete banner"
+        delete_confirm: "Delete this banner?"
+        empty: "No banners have been created."
+        title_label: "Title (optional)"
+        image_only_banner: "Image-only banner"
+        subtitle_label: "Subtitle"
+        image_url: "Desktop image URL"
+        mobile_image_url: "Mobile image URL"
+        desktop_upload: "Desktop upload"
+        mobile_upload: "Mobile upload"
+        target_url: "Target URL"
+        alt_text: "Alternative text"
+        page_scope: "Page range"
+        enabled: "Enabled"
+        blank_image: "Use blank image placeholder"
+        starts_at: "Publish at"
+        ends_at: "Unpublish at"
+        position: "Order"
+        move_up: "Move banner up"
+        move_down: "Move banner down"
+        scope_all: "All pages"
+        scope_home: "Home page"
+        scope_discovery: "Topic list pages (Latest, Top, etc.)"
+        scope_category: "Category pages"
+        scope_topic: "Individual topic pages"
+        upload_hint: "An uploaded image takes precedence over its URL field. Removing it restores the configured URL."

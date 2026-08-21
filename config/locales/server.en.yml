@@ -1,0 +1,15 @@
+en:
+  site_settings:
+    discourse_banner_carousel_animation_mode: "Animation mode used when changing banners. Overlay moves the new banner over the old one; Slide moves both banners together."
+    discourse_banner_carousel_animation_easing: "Speed curve used by banner transitions."
+  discourse_banner_carousel:
+    title: "Banner carousel"
+    errors:
+      invalid_page_scope: "is not a supported page scope"
+      image_required: "must have an image URL or blank image mode enabled"
+      invalid_url: "must be an HTTP(S) or relative URL"
+      invalid_order: "contains invalid or duplicate banner IDs"
+      upload_not_found: "does not reference an existing upload"
+      secure_upload_not_allowed: "must reference a public upload"
+      upload_must_be_image: "must reference an image upload"
+      invalid_datetime: "%{attribute} must be a valid ISO 8601 date and time"

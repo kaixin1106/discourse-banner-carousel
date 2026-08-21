@@ -1,0 +1,15 @@
+zh_CN:
+  site_settings:
+    discourse_banner_carousel_animation_mode: "切换横幅时使用的动画模式。覆盖：新图覆盖旧图；滑动：新旧图片同步移动。"
+    discourse_banner_carousel_animation_easing: "横幅切换动画使用的速度曲线。"
+  discourse_banner_carousel:
+    title: "横幅轮播"
+    errors:
+      invalid_page_scope: "不是支持的页面范围"
+      image_required: "必须提供图片 URL 或启用空白图片模式"
+      invalid_url: "必须是 HTTP(S) 或相对 URL"
+      invalid_order: "包含无效或重复的横幅 ID"
+      upload_not_found: "引用的上传文件不存在"
+      secure_upload_not_allowed: "必须引用公开上传文件"
+      upload_must_be_image: "必须引用图片上传文件"
+      invalid_datetime: "%{attribute} 必须是有效的 ISO 8601 日期和时间"

@@ -1,0 +1,11 @@
+discourse_banner_carousel:
+  discourse_banner_carousel_animation_mode:
+    default: "overlay"
+    client: true
+    type: enum
+    enum: "BannerCarousel::AnimationModeSetting"
+  discourse_banner_carousel_animation_easing:
+    default: "gentle"
+    client: true
+    type: enum
+    enum: "BannerCarousel::AnimationEasingSetting"
