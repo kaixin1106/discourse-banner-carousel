@@ -1,19 +1,21 @@
 import { ajax } from "discourse/lib/ajax";
 
-// Every active banner image (desktop and mobile) is fetched during the forum's
-// boot/loading phase to warm the browser cache. The preload is intentionally
-// non-blocking: it never delays the first paint or the splash screen removal.
-// When the preload request wins the race against the carousel's first
-// route-scoped load, the carousel renders straight from the warmed cache with
-// no extra request; otherwise the carousel's regular request takes over and
-// the preloaded images simply arrive from cache as slides change.
+// Only images that can actually be shown are warmed during boot: scoped to
+// the entry route (guessed from the URL, refined later by the carousel) and
+// to the device's <picture> variant, so a desktop visitor no longer downloads
+// mobile images for banners it will never display. The first visible slide is
+// fetched at high priority; remaining slides warm one-by-one during browser
+// idle time so they never compete with critical boot resources. Everything
+// still fails open: a slow or broken preload only costs lazy loads later.
 export const PRELOAD_ENDPOINT = "/banner-carousel/banners.json";
+// Keep in sync with the media query on <source> in banner-carousel-slide.gjs.
+export const MOBILE_MEDIA_QUERY = "(max-width: 47.999rem)";
 
 let cachedBanners = null;
 let preloadPromise = null;
 let preloadListPromise = null;
 
-function preloadImage(url) {
+function preloadImage(url, { priority } = {}) {
   return new Promise((resolve) => {
     if (typeof Image === "undefined") {
       resolve();
@@ -21,6 +23,9 @@ function preloadImage(url) {
     }
 
     const image = new Image();
+    if (priority && "fetchPriority" in image) {
+      image.fetchPriority = priority;
+    }
     const done = () => {
       image.onload = null;
       image.onerror = null;
@@ -32,24 +37,94 @@ function preloadImage(url) {
   });
 }
 
-function imageUrlsFor(banners) {
+function nextIdleTick() {
+  return new Promise((resolve) => {
+    if (typeof window === "undefined") {
+      resolve();
+    } else if (typeof window.requestIdleCallback === "function") {
+      window.requestIdleCallback(() => resolve());
+    } else {
+      window.setTimeout(resolve, 50);
+    }
+  });
+}
+
+function isMobileViewport() {
+  return (
+    typeof window !== "undefined" &&
+    !!window.matchMedia?.(MOBILE_MEDIA_QUERY)?.matches
+  );
+}
+
+// Boot-time best effort guess of the carousel route scope from the URL path.
+// The carousel re-filters with the real route name once the router settles,
+// so a wrong guess only means a lazily loaded image later — never a wrong
+// render.
+export function routeScopeFromLocation(pathname = window.location?.pathname) {
+  const path = (pathname || "/").split(/[?#]/, 1)[0];
+  if (path === "/" || path === "") {
+    return "home";
+  }
+  if (path.startsWith("/t/")) {
+    return "topic";
+  }
+  if (path.startsWith("/c/") || path === "/categories") {
+    return "category";
+  }
+  if (/^\/(latest|top|new|unread|hot)(\/|$)/.test(path)) {
+    return "discovery";
+  }
+  return "all";
+}
+
+function deviceImageUrl(banner, mobileViewport) {
+  if (mobileViewport) {
+    // Without a mobile variant the <source> falls through to the img src.
+    return banner.mobile_image_url || banner.image_url;
+  }
+  return banner.image_url || banner.mobile_image_url;
+}
+
+// Mirrors the carousel's matchesRoute() so the warm-up only downloads images
+// that can appear on the entry page.
+export function visibleImageUrls(banners, routeScope, mobileViewport) {
   const urls = [];
+  const seen = new Set();
   for (const banner of banners) {
-    if (banner?.blank_image) {
+    if (!banner || banner.blank_image) {
       continue;
     }
-    for (const attribute of ["image_url", "mobile_image_url"]) {
-      const url = banner[attribute];
-      if (url && !urls.includes(url)) {
-        urls.push(url);
-      }
+    const scope = banner.page_scope;
+    const visible =
+      scope === "all" ||
+      scope === routeScope ||
+      (routeScope === "home" && scope === "discovery");
+    if (!visible) {
+      continue;
+    }
+    const url = deviceImageUrl(banner, mobileViewport);
+    if (url && !seen.has(url)) {
+      seen.add(url);
+      urls.push(url);
     }
   }
   return urls;
 }
 
 async function preloadImages(banners) {
-  await Promise.all(imageUrlsFor(banners).map((url) => preloadImage(url)));
+  const urls = visibleImageUrls(banners, routeScopeFromLocation(), isMobileViewport());
+  if (urls.length === 0) {
+    return;
+  }
+
+  // Above the fold: the first slide should not wait behind boot traffic.
+  await preloadImage(urls[0], { priority: "high" });
+  // Remaining slides arrive from cache when rotation reaches them; warming
+  // them one at a time while idle keeps the network free right after load.
+  for (const url of urls.slice(1)) {
+    await nextIdleTick();
+    await preloadImage(url);
+  }
 }
 
 export function preloadBannerImages() {
@@ -67,7 +142,7 @@ export function preloadBannerImages() {
       cachedBanners = Array.isArray(response?.banners) ? response.banners : [];
     } catch {
       // Fail open: the forum must still load when the preload request fails.
-      // The carousel falls back to its regular route-scoped request.
+      // The carousel falls back to its regular full-list request.
       cachedBanners = null;
     }
   })();
@@ -81,16 +156,16 @@ export function preloadBannerImages() {
 
 // Resolves as soon as the preload request itself has finished (the banner
 // list is cached or the request failed), without waiting for the image
-// warm-up. The carousel awaits this on its very first load so a warm start
-// deterministically uses the preloaded list — while app boot itself remains
-// unblocked.
+// warm-up. The carousel awaits this on its very first load — bounded by its
+// own timeout race — so a warm start deterministically uses the preloaded
+// list while app boot itself remains unblocked.
 export function whenPreloadListReady() {
   return preloadListPromise ?? Promise.resolve();
 }
 
 // Returns the preloaded banner list exactly once and clears the cache so the
-// carousel's regular route-scoped requests take over afterwards. Returns null
-// when the preload has not produced a list (yet or at all).
+// carousel's regular requests take over afterwards. Returns null when the
+// preload has not produced a list (yet or at all).
 export function takePreloadedBanners() {
   const banners = cachedBanners;
   cachedBanners = null;

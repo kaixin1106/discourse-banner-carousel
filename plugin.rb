@@ -21,6 +21,7 @@ module ::BannerCarousel
 end
 
 after_initialize do
+  require_relative "lib/banner_carousel/public_banner_cache"
   require_relative "app/models/banner_carousel/banner"
   require_relative "app/serializers/banner_carousel/banner_serializer"
   require_relative "app/serializers/banner_carousel/admin_banner_serializer"

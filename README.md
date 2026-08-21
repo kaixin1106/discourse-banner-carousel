@@ -110,13 +110,23 @@ visible carousel or empty spacing.
 ### Banner preloading during boot
 
 While the forum is loading, the plugin fetches the list of every active banner
-and warms its desktop and mobile images in the browser cache. This preload is
-deliberately **non-blocking**: it never delays the first paint or keeps the
-native splash screen visible, so the forum always appears exactly as fast as
-it would without the plugin. If the preloaded list is ready before the
-carousel's first route-scoped load, the carousel renders straight from it with
-no extra request; otherwise it falls back to its regular request and simply
-benefits from the warmed image cache. A failed preload request fails open.
+and warms the browser cache — but only for images that can actually be shown:
+banners scoped to the entry route (guessed from the URL, refined by the
+carousel once the router settles) and the device's `<picture>` variant, so a
+desktop visitor no longer downloads mobile images. The first visible slide is
+fetched at high priority; remaining slides warm one at a time while the
+browser is idle, so they never compete with critical boot resources. This
+preload is deliberately **non-blocking**: it never delays the first paint or
+keeps the native splash screen visible, and the carousel's first render only
+waits a bounded window (2 s) for the preloaded list before falling back to its
+own request. A failed preload request fails open.
+
+The carousel always works on the full active list and scopes it locally, so
+navigating between pages never triggers another banner request. Live changes
+are pushed to open tabs over MessageBus
+(`/discourse-banner-carousel/changed`); a 5-minute fallback poll covers missed
+messages, and every poll revalidates against the endpoint's ETag, so an
+unchanged payload costs an empty `304` instead of a full rebuild.
 
 Open **Admin -> Plugins -> Banner carousel -> Settings** to configure motion.
 `Animation mode` provides four options: `Overlay` moves the incoming image over
@@ -209,6 +219,16 @@ The endpoint also understands corresponding Discourse route names. Category
 scope is public page targeting, not a category authorization boundary; banners
 must not contain private category information. Requests without a route return
 only banners configured for all pages.
+
+`GET /banner-carousel/banners.json?preload=1` returns the full active list for
+every scope; this is what the boot preload and the carousel itself consume, so
+route switching happens client-side without further requests.
+
+The payload is cached server-side for 60 seconds and swept whenever a banner is
+written (create, update, destroy, reorder, or upload detachment). Responses
+carry an ETag plus a `digest` field: unchanged polls revalidate to an empty
+`304`, and MessageBus clients compare the pushed digest against the rendered
+one before refetching.
 
 Administrator endpoints are:
 

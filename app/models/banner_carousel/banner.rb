@@ -36,6 +36,7 @@ module BannerCarousel
 
     before_validation :normalize_urls
     after_save :sync_upload_references, if: :saved_change_to_upload_sources?
+    after_commit :invalidate_public_payload_cache
 
     scope :ordered, -> { order(position: :asc, id: :asc) }
     scope :enabled_now, -> {
@@ -53,7 +54,13 @@ module BannerCarousel
       candidates = candidates.or(where(upload_id: upload.id))
       candidates = candidates.or(where(mobile_upload_id: upload.id))
 
-      candidates.find_each { |banner| banner.send(:detach_upload_record, upload) }
+      detached = false
+      candidates.find_each do |banner|
+        detached = banner.send(:detach_upload_record, upload) || detached
+      end
+      # detach_upload_record writes with update_columns, which skips callbacks,
+      # so sweep the public payload here when a banner actually changed.
+      PublicBannerCache.invalidate if detached
     end
 
     def self.lock_for_reorder!
@@ -61,36 +68,72 @@ module BannerCarousel
       connection.execute("LOCK TABLE #{quoted_table_name} IN SHARE ROW EXCLUSIVE MODE")
     end
 
-    def self.for_route(route_name:)
+    # The page scopes a given route is allowed to see, always starting with
+    # "all". Shared by for_route (SQL) and filter_serialized_for_route
+    # (pre-serialized hashes) so both stay in lockstep.
+    def self.allowed_page_scopes(route_name)
       route = route_name.to_s
-      scope = enabled_now.ordered
-      return scope.where(page_scope: "all") if route.blank? || route == "all"
+      return %w[all] if route.blank? || route == "all"
 
-      allowed_scope =
-        case route
-        when "home", "discovery.latest", "discovery.index"
-          # The homepage is also a topic-list page (e.g. Latest), so banners
-          # scoped to `discovery` must be visible on the homepage too.
-          %w[all home discovery]
-        when "discovery"
-          %w[all discovery]
-        when "category", "discovery.categories", "discovery.subcategories"
-          %w[all category]
-        when "topic"
+      case route
+      when "home", "discovery.latest", "discovery.index"
+        # The homepage is also a topic-list page (e.g. Latest), so banners
+        # scoped to `discovery` must be visible on the homepage too.
+        %w[all home discovery]
+      when "discovery"
+        %w[all discovery]
+      when "category", "discovery.categories", "discovery.subcategories"
+        %w[all category]
+      when "topic"
+        %w[all topic]
+      else
+        if route.start_with?("topic")
           %w[all topic]
+        elsif route.include?("category")
+          %w[all category]
+        elsif route.start_with?("discovery.")
+          %w[all discovery]
         else
-          if route.start_with?("topic")
-            %w[all topic]
-          elsif route.include?("category")
-            %w[all category]
-          elsif route.start_with?("discovery.")
-            %w[all discovery]
-          else
-            %w[all]
-          end
+          %w[all]
         end
+      end
+    end
 
-      scope.where(page_scope: allowed_scope)
+    def self.for_route(route_name:)
+      enabled_now.ordered.where(page_scope: allowed_page_scopes(route_name))
+    end
+
+    # Filters pre-serialized banner hashes (see PublicBannerCache) with the
+    # same scope rules as for_route, without touching the database.
+    def self.filter_serialized_for_route(serialized, route_name)
+      allowed = allowed_page_scopes(route_name)
+      serialized.select { |hash| allowed.include?(hash["page_scope"]) }
+    end
+
+    # Resolves every local upload URL referenced by the given banners in bulk:
+    # one exact-URL query up front, then core's short-URL resolver only for
+    # the few URLs it did not match. Replaces the per-banner per-attribute
+    # Upload.get_from_url calls (up to 3 queries per banner) with a single
+    # query on the common path.
+    def self.upload_lookup_cache_for(banners)
+      urls =
+        banners
+          .flat_map { |banner| URL_ATTRIBUTES.map { |attribute| banner.public_send(attribute) } }
+          .compact
+          .map(&:to_s)
+          .uniq
+          .select { |url| Discourse.store.has_been_uploaded?(url) }
+      return {} if urls.empty?
+
+      cache = {}
+      Upload.where(url: urls).find_each { |upload| cache[upload.url] = upload }
+      urls.each do |url|
+        next if cache.key?(url)
+
+        # Short URLs and escaped forms miss the exact match; fall back to core.
+        cache[url] = Upload.get_from_url(url)
+      end
+      cache
     end
 
     def display_image_url(mobile: false)
@@ -105,8 +148,8 @@ module BannerCarousel
       UrlHelper.cook_url(upload_record.url, secure: upload_record.secure?)
     end
 
-    def publicly_publishable?
-      referenced_uploads.none?(&:secure?)
+    def publicly_publishable?(upload_cache = {})
+      referenced_uploads(upload_cache).none?(&:secure?)
     end
 
     private
@@ -133,7 +176,10 @@ module BannerCarousel
         changes[:blank_image] = true
       end
 
-      update_columns(changes.merge(updated_at: Time.current)) if changes.present?
+      return false if changes.blank?
+
+      update_columns(changes.merge(updated_at: Time.current))
+      true
     end
 
     def image_or_placeholder
@@ -235,16 +281,22 @@ module BannerCarousel
       UploadReference.ensure_exist!(upload_ids: referenced_uploads.map(&:id), target: self)
     end
 
-    def referenced_uploads
+    def invalidate_public_payload_cache
+      PublicBannerCache.invalidate
+    end
+
+    def referenced_uploads(upload_cache = {})
       direct_uploads = [upload, mobile_upload]
-      url_uploads = URL_ATTRIBUTES.filter_map do |attribute|
-        upload_from_local_url(public_send(attribute))
-      end
+      url_uploads =
+        URL_ATTRIBUTES.filter_map do |attribute|
+          upload_from_local_url(public_send(attribute), upload_cache)
+        end
       (direct_uploads + url_uploads).compact.uniq(&:id)
     end
 
-    def upload_from_local_url(value)
+    def upload_from_local_url(value, upload_cache = {})
       return if value.blank? || !Discourse.store.has_been_uploaded?(value)
+      return upload_cache[value] if upload_cache.key?(value)
 
       Upload.get_from_url(value)
     end

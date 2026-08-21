@@ -19,6 +19,7 @@ import { setupRenderingTest } from "discourse/tests/helpers/component-test";
 import pretender, { response } from "discourse/tests/helpers/create-pretender";
 import BannerCarousel, {
   AUTOPLAY_DELAY,
+  BANNERS_CHANGED_CHANNEL,
   DEFAULT_ANIMATION_DURATION,
   MAX_ANIMATION_DURATION,
   MIN_ANIMATION_DURATION,
@@ -45,6 +46,26 @@ const HOME_BANNERS = [
   },
 ];
 
+const DISCOVERY_BANNER = {
+  id: 3,
+  title: "Discovery banner",
+  alt_text: "",
+  blank_image: true,
+  page_scope: "discovery",
+};
+
+const TOPIC_BANNER = {
+  id: 7,
+  title: "Topic banner",
+  alt_text: "",
+  blank_image: true,
+  page_scope: "topic",
+};
+
+// The carousel always works on the full active list and scopes locally, so
+// the endpoint mock serves every scope at once.
+const FULL_BANNERS = [...HOME_BANNERS, DISCOVERY_BANNER, TOPIC_BANNER];
+
 class RouterStub extends Service.extend(Evented) {
   @tracked currentRouteName = "discovery.latest";
   @tracked currentURL = "/";
@@ -57,6 +78,27 @@ class RouterStub extends Service.extend(Evented) {
     this.currentURL = url;
     this.currentRoute = to;
     this.trigger("routeDidChange", { to });
+  }
+}
+
+// Minimal stand-in so tests can emit banner-change nudges deterministically.
+class MessageBusStub extends Service {
+  handlers = {};
+
+  subscribe(channel, callback) {
+    (this.handlers[channel] ||= []).push(callback);
+  }
+
+  unsubscribe(channel, callback) {
+    this.handlers[channel] = (this.handlers[channel] || []).filter(
+      (candidate) => candidate !== callback
+    );
+  }
+
+  emit(channel, message) {
+    for (const callback of this.handlers[channel] || []) {
+      callback(message);
+    }
   }
 }
 
@@ -77,32 +119,22 @@ module("Integration | Component | BannerCarousel", function (hooks) {
     this.owner.unregister("service:router");
     this.owner.register("service:router", RouterStub);
     this.router = this.owner.lookup("service:router");
+    this.owner.unregister("service:message-bus");
+    this.owner.register("service:message-bus", MessageBusStub);
+    this.messageBus = this.owner.lookup("service:message-bus");
     this.requests = [];
 
     pretender.get("/banner-carousel/banners.json", (request) => {
-      const route = request.queryParams.route;
-      this.requests.push(route);
-      const banners =
-        route === "home"
-          ? HOME_BANNERS
-          : [
-              {
-                id: 3,
-                title: "Discovery banner",
-                alt_text: "",
-                blank_image: true,
-                page_scope: "discovery",
-              },
-            ];
-      return response({ banners });
+      this.requests.push(request.queryParams.preload ?? "");
+      return response({ banners: FULL_BANNERS });
     });
   });
 
-  test("loads the normalized route and keeps one instance across route changes", async function (assert) {
+  test("loads the full active list once and switches routes locally", async function (assert) {
     await render(<template><BannerCarousel /></template>);
     await waitFor(".dbc-banner-carousel");
 
-    assert.deepEqual(this.requests, ["home"]);
+    assert.deepEqual(this.requests, ["1"]);
     assert.dom(".dbc-banner-carousel").exists({ count: 1 });
     assert.dom(".dbc-banner-carousel__title").hasText("Home one");
 
@@ -112,16 +144,25 @@ module("Integration | Component | BannerCarousel", function (hooks) {
         find(".dbc-banner-carousel__title")?.textContent === "Discovery banner"
     );
 
-    assert.deepEqual(this.requests, ["home", "discovery"]);
+    assert.deepEqual(
+      this.requests,
+      ["1"],
+      "a route change re-filters locally instead of hitting the endpoint"
+    );
     assert.dom(".dbc-banner-carousel").exists({ count: 1 });
 
-    this.router.changeRoute("discovery.latest", "/latest");
-    await waitUntil(() => this.requests.length === 3);
-    assert.strictEqual(
-      this.requests.at(-1),
-      "discovery",
-      "an explicit default discovery URL is not treated as the homepage"
+    this.router.changeRoute("topic.fromParams", "/t/slug/1");
+    await waitUntil(
+      () =>
+        find(".dbc-banner-carousel__title")?.textContent === "Topic banner"
     );
+
+    // Back to the homepage: an explicit "/" is homepage scope again.
+    this.router.changeRoute("discovery.latest", "/");
+    await waitUntil(
+      () => find(".dbc-banner-carousel__title")?.textContent === "Home one"
+    );
+    assert.deepEqual(this.requests, ["1"]);
   });
 
   test("waits for the router to settle before the first request", async function (assert) {
@@ -143,62 +184,60 @@ module("Integration | Component | BannerCarousel", function (hooks) {
     this.router.changeRoute("discovery.latest", "/");
     await waitFor(".dbc-banner-carousel");
 
-    assert.deepEqual(this.requests, ["home"]);
+    assert.deepEqual(this.requests, ["1"]);
     assert.dom(".dbc-banner-carousel__title").hasText("Home one");
   });
 
-  test("ignores a stale response from the previous route", async function (assert) {
-    let resolveDiscovery;
-    pretender.get("/banner-carousel/banners.json", (request) => {
-      const route = request.queryParams.route;
-      this.requests.push(route);
-      if (route === "discovery") {
-        return new Promise((resolve) => {
-          resolveDiscovery = () =>
-            resolve(
-              response({
-                banners: [
-                  {
-                    id: 10,
-                    title: "Stale discovery banner",
-                    blank_image: true,
-                    page_scope: "discovery",
-                  },
-                ],
-              })
-            );
-        });
-      }
-
-      const banner =
-        route === "topic"
-          ? {
-              id: 11,
-              title: "Current topic banner",
-              blank_image: true,
-              page_scope: "topic",
-            }
-          : HOME_BANNERS[0];
-      return response({ banners: [banner] });
-    });
+  test("requests banners on mount when the first routeDidChange fired before construction", async function (assert) {
+    // Production boots fire the initial routeDidChange before the application
+    // outlet instantiates the carousel, so the constructor subscription finds
+    // no listener yet and only the mount-time hook can start the first load
+    // against the already-settled route.
+    this.router.changeRoute("discovery.top", "/top");
 
     await render(<template><BannerCarousel /></template>);
     await waitFor(".dbc-banner-carousel");
 
-    this.router.changeRoute("discovery.top", "/top");
-    await waitUntil(() => resolveDiscovery);
-    this.router.changeRoute("topic.fromParams", "/t/current/1");
-    await waitUntil(
-      () =>
-        find(".dbc-banner-carousel__title")?.textContent ===
-        "Current topic banner"
-    );
+    assert.deepEqual(this.requests, ["1"]);
+    assert.dom(".dbc-banner-carousel__title").hasText("Discovery banner");
+  });
 
-    resolveDiscovery();
+  test("a slow background refresh cannot clobber a newer route state", async function (assert) {
+    await render(<template><BannerCarousel /></template>);
+    await waitFor(".dbc-banner-carousel");
+    assert.dom(".dbc-banner-carousel__title").hasText("Home one");
+
+    // A refresh whose response lags behind a route change.
+    let resolveRefresh;
+    pretender.get("/banner-carousel/banners.json", () => {
+      this.requests.push("refresh");
+      return new Promise((resolve) => {
+        resolveRefresh = () =>
+          resolve(
+            response({
+              banners: FULL_BANNERS.map((banner) => ({
+                ...banner,
+                title: `${banner.title} refreshed`,
+              })),
+            })
+          );
+      });
+    });
+
+    this.messageBus.emit(BANNERS_CHANGED_CHANNEL, { digest: "digest-2" });
+    await waitUntil(() => resolveRefresh);
+
+    this.router.changeRoute("discovery.top", "/top");
+    await settled();
+    assert
+      .dom(".dbc-banner-carousel__title")
+      .hasText("Discovery banner", "old content keeps rendering for the new route");
+
+    resolveRefresh();
     await settled();
 
-    assert.dom(".dbc-banner-carousel__title").hasText("Current topic banner");
-    assert.deepEqual(this.requests, ["home", "discovery", "topic"]);
+    assert.deepEqual(this.requests, ["1", "refresh"]);
+    assert.dom(".dbc-banner-carousel__title").hasText("Discovery banner refreshed");
   });
 
   test("retries a failed foreground load after RETRY_DELAY", async function (assert) {
@@ -210,9 +249,8 @@ module("Integration | Component | BannerCarousel", function (hooks) {
     let homeRequests = 0;
     let resolveRetry;
 
-    pretender.get("/banner-carousel/banners.json", (request) => {
-      const route = request.queryParams.route;
-      this.requests.push(route);
+    pretender.get("/banner-carousel/banners.json", () => {
+      this.requests.push("1");
       homeRequests += 1;
       if (homeRequests === 1) {
         return response(500, {});
@@ -229,6 +267,7 @@ module("Integration | Component | BannerCarousel", function (hooks) {
                   blank_image: true,
                   page_scope: "home",
                 },
+                ...FULL_BANNERS.filter((banner) => banner.id !== 5),
               ],
             })
           );
@@ -240,7 +279,7 @@ module("Integration | Component | BannerCarousel", function (hooks) {
       await settled();
 
       assert.dom(".dbc-banner-carousel").doesNotExist();
-      assert.deepEqual(this.requests, ["home"]);
+      assert.deepEqual(this.requests, ["1"]);
 
       clock.tick(RETRY_DELAY - 1);
       await Promise.resolve();
@@ -272,38 +311,31 @@ module("Integration | Component | BannerCarousel", function (hooks) {
     }
   });
 
-  test("keeps a failed route hidden while its background retry is pending", async function (assert) {
+  test("a failed background refresh keeps content and recovers on the next cadence", async function (assert) {
     const clock = sinon.useFakeTimers({
       shouldAdvanceTime: true,
       shouldClearNativeTimers: true,
       toFake: ["setTimeout", "clearTimeout"],
     });
-    let discoveryRequests = 0;
-    let resolveRetry;
+    let requestCount = 0;
+    let resolveRecovery;
 
-    pretender.get("/banner-carousel/banners.json", (request) => {
-      const route = request.queryParams.route;
-      if (route === "home") {
-        return response({ banners: HOME_BANNERS });
+    pretender.get("/banner-carousel/banners.json", () => {
+      requestCount += 1;
+      if (requestCount <= 1) {
+        return response({ banners: FULL_BANNERS });
       }
-
-      discoveryRequests += 1;
-      if (discoveryRequests === 1) {
+      if (requestCount === 2) {
         return response(500, {});
       }
-
       return new Promise((resolve) => {
-        resolveRetry = () =>
+        resolveRecovery = () =>
           resolve(
             response({
-              banners: [
-                {
-                  id: 12,
-                  title: "Recovered discovery banner",
-                  blank_image: true,
-                  page_scope: "discovery",
-                },
-              ],
+              banners: FULL_BANNERS.map((banner) => ({
+                ...banner,
+                title: `${banner.title} refreshed`,
+              })),
             })
           );
       });
@@ -311,30 +343,29 @@ module("Integration | Component | BannerCarousel", function (hooks) {
 
     try {
       await render(<template><BannerCarousel /></template>);
-      this.router.changeRoute("discovery.top", "/top");
-      await settled();
-
-      assert.dom(".dbc-banner-carousel").doesNotExist();
+      await waitFor(".dbc-banner-carousel");
 
       clock.tick(SCHEDULE_REFRESH_DELAY);
-      await Promise.resolve();
+      await settled();
 
-      assert.strictEqual(
-        typeof resolveRetry,
-        "function",
-        "the scheduled retry started"
-      );
+      assert.strictEqual(requestCount, 2);
       assert
         .dom(".dbc-banner-carousel")
-        .doesNotExist("old route data stays hidden while retrying");
+        .exists("failed background refreshes never blank the carousel");
+      assert.dom(".dbc-banner-carousel__title").hasText("Home one");
 
-      resolveRetry();
+      clock.tick(SCHEDULE_REFRESH_DELAY);
       await settled();
+      assert.strictEqual(typeof resolveRecovery, "function");
       assert
         .dom(".dbc-banner-carousel__title")
-        .hasText("Recovered discovery banner");
+        .hasText("Home one", "old content stays visible while recovering");
+
+      resolveRecovery();
+      await settled();
+      assert.dom(".dbc-banner-carousel__title").hasText("Home one refreshed");
     } finally {
-      resolveRetry?.();
+      resolveRecovery?.();
       await clearRender();
       clock.restore();
     }
@@ -389,42 +420,28 @@ module("Integration | Component | BannerCarousel", function (hooks) {
     }
   });
 
-  test("keeps the current banners and slide when a background refresh fails", async function (assert) {
-    const clock = sinon.useFakeTimers({
-      shouldAdvanceTime: true,
-      shouldClearNativeTimers: true,
-      toFake: ["setTimeout", "clearTimeout"],
-    });
+  test("a MessageBus nudge refreshes in the background; matching digests cost nothing", async function (assert) {
     let requestCount = 0;
-
     pretender.get("/banner-carousel/banners.json", () => {
       requestCount += 1;
-      return requestCount === 1
-        ? response({ banners: HOME_BANNERS })
-        : response(500, {});
+      return response({ banners: FULL_BANNERS, digest: "digest-1" });
     });
 
-    try {
-      await render(<template><BannerCarousel /></template>);
-      await click(".dbc-banner-carousel__autoplay");
-      await click(".dbc-banner-carousel__dot:nth-child(2)");
+    await render(<template><BannerCarousel /></template>);
+    await waitFor(".dbc-banner-carousel");
+    const initialRequests = requestCount;
 
-      assert.dom(".dbc-banner-carousel__title").hasText("Home two");
+    // A nudge carrying the digest this tab already renders must not refetch.
+    this.messageBus.emit(BANNERS_CHANGED_CHANNEL, { digest: "digest-1" });
+    await settled();
+    assert.strictEqual(requestCount, initialRequests);
 
-      clock.tick(SCHEDULE_REFRESH_DELAY);
-      await settled();
-
-      assert.strictEqual(requestCount, 2);
-      assert.dom(".dbc-banner-carousel").exists();
-      assert.dom(".dbc-banner-carousel__dot").exists({ count: 2 });
-      assert.dom(".dbc-banner-carousel__title").hasText("Home two");
-      assert
-        .dom(".dbc-banner-carousel__dot:nth-child(2)")
-        .hasAttribute("aria-current", "true");
-    } finally {
-      await clearRender();
-      clock.restore();
-    }
+    // An unknown digest means the payload changed elsewhere: refresh quietly.
+    this.messageBus.emit(BANNERS_CHANGED_CHANNEL, { digest: "digest-2" });
+    await settled();
+    assert.strictEqual(requestCount, initialRequests + 1);
+    assert.dom(".dbc-banner-carousel").exists();
+    assert.dom(".dbc-banner-carousel__title").hasText("Home one");
   });
 
   test("supports arrows, dots, keyboard navigation, and persistent pause", async function (assert) {

@@ -1,7 +1,11 @@
 # frozen_string_literal: true
 
 RSpec.describe BannerCarousel::BannersController do
-  before { enable_current_plugin }
+  before do
+    enable_current_plugin
+    # The public payload cache is shared state; start every example cold.
+    BannerCarousel::PublicBannerCache.clear!
+  end
 
   fab!(:admin)
   fab!(:user)
@@ -111,6 +115,62 @@ RSpec.describe BannerCarousel::BannersController do
 
       expect(response).to have_http_status(:ok)
       expect(response.parsed_body["banners"].map { |item| item["id"] }).not_to include(banner.id)
+    end
+
+    it "serves an ETag and answers 304 while the payload is unchanged" do
+      banner = BannerCarousel::Banner.create!(banner_attributes)
+
+      get "/banner-carousel/banners.json"
+      expect(response).to have_http_status(:ok)
+      etag = response.headers["ETag"]
+      expect(etag).to be_present
+      expect(response.parsed_body["digest"]).to be_present
+
+      get "/banner-carousel/banners.json",
+          headers: { "If-None-Match" => etag }
+      expect(response).to have_http_status(:not_modified)
+
+      # A different route filter is a different representation of the same
+      # entity, so the weak ETag still revalidates to 304.
+      get "/banner-carousel/banners.json",
+          params: { route: "topic" },
+          headers: { "If-None-Match" => etag }
+      expect(response).to have_http_status(:not_modified)
+    end
+
+    it "invalidates the cached payload when an admin reorders banners" do
+      first = BannerCarousel::Banner.create!(banner_attributes(position: 0))
+      second =
+        BannerCarousel::Banner.create!(banner_attributes(title: "Second", position: 1))
+
+      get "/banner-carousel/banners.json"
+      expect(response.parsed_body["banners"].map { |b| b["id"] }).to eq([first.id, second.id])
+
+      sign_in(admin)
+      put "/admin/plugins/discourse-banner-carousel/banners/reorder.json",
+          params: { ids: [second.id, first.id] }
+      expect(response).to have_http_status(:ok)
+
+      get "/banner-carousel/banners.json"
+      expect(response.parsed_body["banners"].map { |b| b["id"] }).to eq(
+        [second.id, first.id],
+        "the public endpoint must not serve the stale order from cache"
+      )
+    end
+
+    it "invalidates the cached payload when a banner is updated or destroyed" do
+      banner = BannerCarousel::Banner.create!(banner_attributes)
+
+      get "/banner-carousel/banners.json"
+      expect(response.parsed_body["banners"]).to be_present
+
+      sign_in(admin)
+      put "/admin/plugins/discourse-banner-carousel/banners/#{banner.id}.json",
+          params: { enabled: false }
+      expect(response).to have_http_status(:ok)
+
+      get "/banner-carousel/banners.json"
+      expect(response.parsed_body["banners"]).to be_empty
     end
   end
 

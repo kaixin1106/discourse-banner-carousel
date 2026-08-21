@@ -12,24 +12,37 @@ module BannerCarousel
     skip_before_action :check_xhr, only: :index
 
     def index
+      payload = PublicBannerCache.payload
+      banners = Array(payload[:banners])
+      # Weak validator: the digest covers the full active list while the
+      # response body may be a route-filtered slice of it. `no-cache` keeps the
+      # body cached but forces a revalidation, so background refreshes in open
+      # tabs collapse into empty 304 responses.
+      etag = %(W/"#{payload[:digest]}")
+      response.headers["ETag"] = etag
+      response.headers["Cache-Control"] = "private, no-cache"
+
+      if request.if_none_match.include?(etag)
+        head :not_modified
+        return
+      end
+
       if preload_request?
-        # The frontend preloads every active banner image while the forum is
-        # still booting, regardless of the page scope, so the carousel can
-        # render instantly once the user enters.
-        banners = Banner.includes(:upload, :mobile_upload).enabled_now.ordered
+        # The boot preload and the carousel both work on the full active list;
+        # route scoping happens client-side so navigation never refetches.
+        serialized = banners
       else
         route_name = params[:route_name].presence || params[:route].presence
         if route_name.present?
-          banners = Banner.for_route(route_name: route_name).includes(:upload, :mobile_upload)
+          serialized = Banner.filter_serialized_for_route(banners, route_name)
         else
-          # Without a route (for example, a third-party API client), only banners
-          # explicitly marked for every page are returned.
-          banners =
-            Banner.where(page_scope: "all").includes(:upload, :mobile_upload).enabled_now.ordered
+          # Without a route (for example, a third-party API client), only
+          # banners explicitly marked for every page are returned.
+          serialized = banners.select { |banner| banner["page_scope"] == "all" }
         end
       end
-      banners = banners.select(&:publicly_publishable?)
-      render_json_dump(banners: serialize_data(banners, BannerSerializer, root: false))
+
+      render_json_dump(banners: serialized, digest: payload[:digest])
     end
 
     def admin_index
@@ -49,6 +62,7 @@ module BannerCarousel
 
       banner = Banner.new(attributes.merge(created_by_id: current_user.id))
       if banner.save
+        PublicBannerCache.invalidate
         render_json_dump(
           { banner: serialize_data(banner, AdminBannerSerializer, root: false) },
           status: :created,
@@ -63,6 +77,7 @@ module BannerCarousel
       return render_invalid_datetime if @invalid_datetime_attribute
 
       if @banner.update(attributes)
+        PublicBannerCache.invalidate
         render_json_dump(banner: serialize_data(@banner, AdminBannerSerializer, root: false))
       else
         render_json_error(@banner)
@@ -71,6 +86,7 @@ module BannerCarousel
 
     def destroy
       @banner.destroy!
+      PublicBannerCache.invalidate
       render json: success_json
     end
 
@@ -95,10 +111,13 @@ module BannerCarousel
           existing_ids = Banner.order(:id).pluck(:id)
           next false unless ids.sort == existing_ids
 
+          # One statement instead of one UPDATE per banner keeps the write
+          # under the table lock short. `ids` are validated Integers above.
           updated_at = Time.current
-          ids.each_with_index do |id, position|
-            Banner.where(id: id).update_all(position: position, updated_at: updated_at)
-          end
+          positions = ids.each_with_index.map { |id, index| "WHEN #{id} THEN #{index}" }.join(" ")
+          Banner.where(id: ids).update_all(
+            ["position = CASE id #{positions} END, updated_at = ?", updated_at],
+          )
           true
         end
 
@@ -108,6 +127,9 @@ module BannerCarousel
           status: :unprocessable_entity,
         )
       end
+
+      # update_all skips model callbacks, so sweep the public payload here.
+      PublicBannerCache.invalidate
 
       banners = Banner.includes(:upload, :mobile_upload).ordered
       render_json_dump(banners: serialize_data(banners, AdminBannerSerializer, root: false))

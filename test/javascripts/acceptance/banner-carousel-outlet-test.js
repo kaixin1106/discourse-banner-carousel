@@ -4,44 +4,58 @@ import { acceptance } from "discourse/tests/helpers/qunit-helpers";
 import { resetBannerPreload } from "discourse/plugins/discourse-banner-carousel/discourse/lib/banner-preload";
 
 acceptance("Banner carousel application outlet", function (needs) {
-  let requestedScopes;
+  let requestCount;
 
   needs.settings({ default_homepage: "latest" });
 
   needs.hooks.beforeEach(() => {
-    requestedScopes = [];
+    requestCount = 0;
     // The preload cache is module-level state shared across tests; each test
     // boots the app fresh and must preload again.
     resetBannerPreload();
   });
 
   needs.pretender((server, helper) => {
+    // The endpoint serves the full active list; the carousel scopes locally,
+    // so one boot request covers every route the visitor can navigate to.
     server.get("/banner-carousel/banners.json", (request) => {
-      const pageScope = request.queryParams.route;
-      requestedScopes.push(pageScope || "preload");
+      requestCount += 1;
 
-      const banner = {
-        id: pageScope === "home" ? 1 : 2,
-        title:
-          pageScope === "home"
-            ? "Homepage banner"
-            : pageScope === "discovery"
-              ? "Discovery banner"
-              : "Preloaded banner",
-        alt_text: "",
-        blank_image: true,
-        page_scope: pageScope || "all",
-      };
-      return helper.response({ banners: [banner] });
+      return helper.response({
+        banners: [
+          {
+            id: 1,
+            title: "Homepage banner",
+            alt_text: "",
+            blank_image: true,
+            page_scope: "home",
+          },
+          {
+            id: 2,
+            title: "Discovery banner",
+            alt_text: "",
+            blank_image: true,
+            page_scope: "discovery",
+          },
+          {
+            id: 3,
+            title: "Site-wide banner",
+            alt_text: "",
+            blank_image: true,
+            page_scope: "all",
+          },
+        ],
+        digest: `digest-${requestCount}`,
+      });
     });
   });
 
-  test("preloads all banners at boot and renders from cache without a route request", async function (assert) {
+  test("preloads the full active list at boot and switches routes without refetching", async function (assert) {
     await visit("/");
 
-    assert.deepEqual(requestedScopes, ["preload"]);
+    assert.strictEqual(requestCount, 1, "boot fires exactly one preload request");
     assert.dom(".dbc-banner-carousel").exists({ count: 1 });
-    assert.dom(".dbc-banner-carousel__title").hasText("Preloaded banner");
+    assert.dom(".dbc-banner-carousel__title").hasText("Homepage banner");
     assert.strictEqual(
       find(".dbc-banner-carousel").closest("#main-outlet-wrapper"),
       null,
@@ -50,7 +64,11 @@ acceptance("Banner carousel application outlet", function (needs) {
 
     await visit("/top");
 
-    assert.deepEqual(requestedScopes, ["preload", "discovery"]);
+    assert.strictEqual(
+      requestCount,
+      1,
+      "navigating re-filters the loaded list locally"
+    );
     assert.dom(".dbc-banner-carousel").exists({ count: 1 });
     assert.dom(".dbc-banner-carousel__title").hasText("Discovery banner");
     assert.strictEqual(
@@ -60,11 +78,11 @@ acceptance("Banner carousel application outlet", function (needs) {
     );
   });
 
-  test("renders the preloaded banner while previewing a theme on latest", async function (assert) {
+  test("renders the discovery banner while previewing a theme on latest", async function (assert) {
     await visit("/latest?preview_theme_id=15");
 
-    assert.deepEqual(requestedScopes, ["preload"]);
+    assert.strictEqual(requestCount, 1);
     assert.dom(".dbc-banner-carousel").exists({ count: 1 });
-    assert.dom(".dbc-banner-carousel__title").hasText("Preloaded banner");
+    assert.dom(".dbc-banner-carousel__title").hasText("Discovery banner");
   });
 });

@@ -14,6 +14,7 @@ import DButton from "discourse/ui-kit/d-button";
 import { i18n } from "discourse-i18n";
 import BannerCarouselSlide from "discourse/plugins/discourse-banner-carousel/discourse/components/banner-carousel-slide";
 import {
+  PRELOAD_ENDPOINT,
   takePreloadedBanners,
   whenPreloadListReady,
 } from "discourse/plugins/discourse-banner-carousel/discourse/lib/banner-preload";
@@ -23,8 +24,20 @@ import {
 export const DEFAULT_AUTOPLAY_SECONDS = 5;
 export const MIN_AUTOPLAY_SECONDS = 1;
 export const AUTOPLAY_DELAY = DEFAULT_AUTOPLAY_SECONDS * 1000;
-export const SCHEDULE_REFRESH_DELAY = 60_000;
+
+// Fallback refresh cadence. Banner changes are pushed live over MessageBus
+// (see BANNERS_CHANGED_CHANNEL); this timer only covers a missed message, and
+// every refresh revalidates against the endpoint's ETag, so an unchanged
+// payload costs an empty 304 instead of a full rebuild.
+export const SCHEDULE_REFRESH_DELAY = 300_000;
 export const RETRY_DELAY = 5_000;
+
+// The boot preload never blocks app boot; bound how long the carousel's first
+// render waits for its list before falling back to its own request.
+export const PRELOAD_WAIT_MS = 2_000;
+
+// Keep in sync with BannerCarousel::PublicBannerCache::MESSAGE_CHANNEL.
+export const BANNERS_CHANGED_CHANNEL = "/discourse-banner-carousel/changed";
 
 // Transition duration fallbacks, kept in sync with the
 // discourse_banner_carousel_animation_duration site setting bounds.
@@ -120,6 +133,7 @@ function numberedBanners(banners) {
 export default class BannerCarousel extends Component {
   @service router;
   @service siteSettings;
+  @service messageBus;
 
   @tracked banners = [];
   @tracked currentIndex = 0;
@@ -142,13 +156,20 @@ export default class BannerCarousel extends Component {
   timer = null;
   scheduleTimer = null;
   settleTimer = null;
+  dragFrame = null;
   reducedMotion = false;
   requestToken = 0;
   destroyed = false;
+  // True once `banners` holds the full active list (boot preload or a
+  // preload=1 fetch), which makes route switching a pure local re-filter.
+  hasFullList = false;
+  loadedOnce = false;
+  serverDigest = null;
   dragPointerId = null;
   dragStartX = null;
   dragStartY = null;
   dragTargetIndex = 0;
+  pendingDragDx = 0;
 
   constructor() {
     super(...arguments);
@@ -165,6 +186,13 @@ export default class BannerCarousel extends Component {
         this.onVisibilityChange
       );
     }
+    // Admin edits push a nudge on this channel; open tabs refresh immediately
+    // instead of waiting for the fallback poll. Guarded so exotic embedding
+    // environments without the service degrade to polling only.
+    this.messageBus?.subscribe?.(
+      BANNERS_CHANGED_CHANNEL,
+      this.onBannersChanged
+    );
   }
 
   get currentBanner() {
@@ -330,17 +358,18 @@ export default class BannerCarousel extends Component {
       window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 
     if (this.isAdminRoute) {
-      this.banners = [];
+      // The template hides the carousel on admin routes; keep the loaded list
+      // so returning to a content route does not need a refetch.
       this.stopAutoplay();
       this.loading = false;
       return;
     }
 
     // During app boot the router may not have settled yet: both currentRoute
-    // and currentRouteName can be empty. Requesting now would ask for the
-    // catch-all "all" scope and silently render nothing even when route-scoped
-    // banners exist. Wait for the first routeDidChange instead (the constructor
-    // subscription calls onRouteChange once the real route is known).
+    // and currentRouteName can be empty. Requesting now would be wasted work
+    // while the real scope is still unknown. Wait for the first routeDidChange
+    // instead (the constructor subscription calls onRouteChange once the real
+    // route is known).
     if (!this.routeName) {
       this.loading = false;
       return;
@@ -350,45 +379,41 @@ export default class BannerCarousel extends Component {
     // the browser cache while the splash screen is still visible. Use its
     // banner list when available so the first render needs no extra request.
     // The preload never blocks app boot, but this first load gives an
-    // in-flight preload list one settled microtask so warm starts stay
-    // deterministic; a failed or absent preload simply falls through to the
-    // regular route-scoped request below.
+    // in-flight preload list a bounded window (PRELOAD_WAIT_MS) so warm starts
+    // stay deterministic without ever stalling behind a hung request; a failed
+    // or absent preload simply falls through to the regular fetch below.
     let preloaded = !background ? takePreloadedBanners() : null;
     if (!preloaded && !background) {
-      await whenPreloadListReady();
+      await Promise.race([
+        whenPreloadListReady(),
+        new Promise((resolve) => window.setTimeout(resolve, PRELOAD_WAIT_MS)),
+      ]);
       if (requestToken !== this.requestToken || this.destroyed) {
         return;
       }
       preloaded = takePreloadedBanners();
     }
     if (preloaded) {
-      this.failed = false;
-      this.banners = preloaded;
-      const preservedIndex = this.visibleBanners.findIndex(
-        (banner) => banner.id === previousBannerId
-      );
-      this.clearTransition();
-      this.currentIndex = preservedIndex >= 0 ? preservedIndex : 0;
-      this.loading = false;
+      this.applyLoadedBanners(preloaded, previousBannerId);
       this.startAutoplay();
       this.scheduleRefresh();
       return;
     }
 
     try {
-      const response = await ajax("/banner-carousel/banners.json", {
-        data: { route: this.routeScope },
+      // Always fetch the full active list: route scoping happens locally (see
+      // matchesRoute), so navigating between pages never waits on the network.
+      const response = await ajax(PRELOAD_ENDPOINT, {
+        data: { preload: "1" },
       });
       if (requestToken !== this.requestToken) {
         return;
       }
-      this.failed = false;
-      this.banners = Array.isArray(response?.banners) ? response.banners : [];
-      const preservedIndex = this.visibleBanners.findIndex(
-        (banner) => banner.id === previousBannerId
+      this.serverDigest = response?.digest ?? null;
+      this.applyLoadedBanners(
+        Array.isArray(response?.banners) ? response.banners : [],
+        previousBannerId
       );
-      this.clearTransition();
-      this.currentIndex = preservedIndex >= 0 ? preservedIndex : 0;
     } catch {
       if (requestToken === this.requestToken && !background) {
         this.failed = true;
@@ -404,6 +429,31 @@ export default class BannerCarousel extends Component {
     }
   }
 
+  applyLoadedBanners(list, previousBannerId) {
+    this.failed = false;
+    this.banners = list;
+    this.hasFullList = true;
+    this.loadedOnce = true;
+    const preservedIndex = this.visibleBanners.findIndex(
+      (banner) => banner.id === previousBannerId
+    );
+    this.clearTransition();
+    this.currentIndex = preservedIndex >= 0 ? preservedIndex : 0;
+    this.loading = false;
+  }
+
+  @action
+  onBannersChanged(message) {
+    if (this.destroyed || this.isAdminRoute || !this.loadedOnce) {
+      return;
+    }
+    if (message?.digest && message.digest === this.serverDigest) {
+      // This tab already renders the newest payload.
+      return;
+    }
+    this.requestBanners(this.router.currentRoute, { background: true });
+  }
+
   @action
   onRouteChange() {
     if (
@@ -414,7 +464,36 @@ export default class BannerCarousel extends Component {
       // previous routeDidChange handler already loaded the right banners.
       return;
     }
-    this.requestBanners(this.router.currentRoute);
+    if (this.hasFullList) {
+      // The full active list is already in memory: switching scopes is a pure
+      // local re-filter with zero network cost and no loading flash.
+      this.applyRouteLocally();
+      return;
+    }
+    this.requestBanners(this.router.currentRoute, {
+      background: this.loadedOnce,
+    });
+  }
+
+  applyRouteLocally() {
+    const currentBannerId = this.currentBanner?.id;
+    this.stopAutoplay();
+    this.resetDrag();
+    this.routeName = this.router.currentRouteName || "";
+    this.routeURL = this.router.currentURL;
+    this.reducedMotion =
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    this.clearTransition();
+    if (this.isAdminRoute) {
+      this.stopAutoplay();
+      return;
+    }
+    const preservedIndex = this.visibleBanners.findIndex(
+      (banner) => banner.id === currentBannerId
+    );
+    this.currentIndex = preservedIndex >= 0 ? preservedIndex : 0;
+    this.startAutoplay();
   }
 
   @action
@@ -444,6 +523,10 @@ export default class BannerCarousel extends Component {
         this.onVisibilityChange
       );
     }
+    this.messageBus?.unsubscribe?.(
+      BANNERS_CHANGED_CHANNEL,
+      this.onBannersChanged
+    );
     this.destroyed = true;
     this.requestToken += 1;
     this.stopAutoplay();
@@ -459,8 +542,9 @@ export default class BannerCarousel extends Component {
     }
 
     // After a failed foreground load nothing is visible, so retry quickly
-    // instead of waiting a full minute. Once a retry succeeds, this.failed is
-    // cleared and the normal 60s refresh interval takes over.
+    // instead of waiting for the fallback interval. Once a retry succeeds,
+    // this.failed is cleared and the normal MessageBus-plus-fallback cadence
+    // takes over.
     const delay = this.failed ? RETRY_DELAY : SCHEDULE_REFRESH_DELAY;
     this.scheduleTimer = window.setTimeout(() => {
       this.scheduleTimer = null;
@@ -640,7 +724,32 @@ export default class BannerCarousel extends Component {
       this.stopAutoplay();
     }
 
-    this.dragOffset = dx * DRAG_RESISTANCE;
+    // Coalesce the movement into the next animation frame; dragOffset itself
+    // is untouched here so intermediate pointer events cause no re-renders.
+    this.scheduleDragOffset(dx);
+  }
+
+  // Pointer moves fire far more often than frames; coalesce them so the
+  // tracked offset (and therefore the re-render) updates at most once per
+  // animation frame instead of once per pointermove event.
+  scheduleDragOffset(dx) {
+    this.pendingDragDx = dx;
+    if (this.dragFrame === null && typeof window !== "undefined") {
+      this.dragFrame = window.requestAnimationFrame(() => {
+        this.dragFrame = null;
+        if (this.dragPointerId === null || this.destroyed) {
+          return;
+        }
+        this.dragOffset = this.pendingDragDx * DRAG_RESISTANCE;
+      });
+    }
+  }
+
+  cancelDragFrame() {
+    if (this.dragFrame !== null && typeof window !== "undefined") {
+      window.cancelAnimationFrame(this.dragFrame);
+      this.dragFrame = null;
+    }
   }
 
   @action
@@ -648,6 +757,10 @@ export default class BannerCarousel extends Component {
     if (this.dragPointerId === null || event.pointerId !== this.dragPointerId) {
       return;
     }
+    this.cancelDragFrame();
+    // Apply the last observed movement synchronously so the commit decision
+    // sees the exact finger position even if its frame was still pending.
+    this.dragOffset = this.pendingDragDx * DRAG_RESISTANCE;
     const wasActive = this.dragActive;
     const offset = this.dragOffset;
     const targetIndex = this.dragTargetIndex;
@@ -691,6 +804,7 @@ export default class BannerCarousel extends Component {
   }
 
   resetDrag() {
+    this.cancelDragFrame();
     if (this.settleTimer !== null && typeof window !== "undefined") {
       window.clearTimeout(this.settleTimer);
       this.settleTimer = null;
@@ -702,6 +816,7 @@ export default class BannerCarousel extends Component {
     this.dragActive = false;
     this.dragSettling = false;
     this.dragOffset = 0;
+    this.pendingDragDx = 0;
     this.dragUnderBanner = undefined;
     this.dragUnderNumber = 0;
   }
@@ -719,7 +834,7 @@ export default class BannerCarousel extends Component {
     <span
       class="dbc-banner-carousel__anchor"
       aria-hidden="true"
-      {{didInsert this.setup}}
+      {{didInsert this.loadBanners}}
       {{willDestroy this.teardown}}
     ></span>
     {{#if this.shouldRender}}
