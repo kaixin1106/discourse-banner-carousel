@@ -4,7 +4,6 @@ import { fn } from "@ember/helper";
 import { on } from "@ember/modifier";
 import { action } from "@ember/object";
 import didInsert from "@ember/render-modifiers/modifiers/did-insert";
-import didUpdate from "@ember/render-modifiers/modifiers/did-update";
 import willDestroy from "@ember/render-modifiers/modifiers/will-destroy";
 import { service } from "@ember/service";
 import { ajax } from "discourse/lib/ajax";
@@ -146,8 +145,8 @@ export default class BannerCarousel extends Component {
   }
 
   @action
-  loadBanners() {
-    return this.requestBanners(this.router.currentRoute);
+  setup() {
+    this.router.on("routeDidChange", this.onRouteChange);
   }
 
   async requestBanners(routeInfo, { background = false } = {}) {
@@ -214,6 +213,7 @@ export default class BannerCarousel extends Component {
 
   @action
   teardown() {
+    this.router.off("routeDidChange", this.onRouteChange);
     this.destroyed = true;
     this.requestToken += 1;
     this.stopAutoplay();
@@ -372,12 +372,7 @@ export default class BannerCarousel extends Component {
     <span
       class="dbc-banner-carousel__anchor"
       aria-hidden="true"
-      {{didInsert this.loadBanners}}
-      {{didUpdate
-        this.onRouteChange
-        this.router.currentRouteName
-        this.router.currentURL
-      }}
+      {{didInsert this.setup}}
       {{willDestroy this.teardown}}
     ></span>
     {{#if this.shouldRender}}
