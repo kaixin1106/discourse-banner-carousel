@@ -147,6 +147,14 @@ export default class BannerCarousel extends Component {
   @action
   setup() {
     this.router.on("routeDidChange", this.onRouteChange);
+    // In production (SSR + hydration) the first routeDidChange can fire before
+    // this component mounts, so the subscription above misses it. When the
+    // route is already resolved at mount time, request once immediately.
+    // In tests the component mounts before the first routeDidChange (route not
+    // yet resolved), so the subscription catches it and we skip the duplicate.
+    if (this.router.currentRoute || this.router.currentRouteName) {
+      this.requestBanners(this.router.currentRoute);
+    }
   }
 
   async requestBanners(routeInfo, { background = false } = {}) {
