@@ -22,7 +22,10 @@ module BannerCarousel
       response.headers["ETag"] = etag
       response.headers["Cache-Control"] = "private, no-cache"
 
-      if request.if_none_match.include?(etag)
+      # if_none_match is nil when the header is absent (mini-profiler masks
+      # this in development by blanking the header), so the nil-safe accessor
+      # is required here.
+      if request.if_none_match_etags.include?(etag)
         head :not_modified
         return
       end

@@ -138,6 +138,24 @@ RSpec.describe BannerCarousel::BannersController do
       expect(response).to have_http_status(:not_modified)
     end
 
+    it "answers 200 when the request carries no If-None-Match header" do
+      # Production has no rack-mini-profiler to blank this header, so
+      # `request.if_none_match` is genuinely nil for first visits and stale
+      # caches. The controller must use the nil-safe `if_none_match_etags`
+      # accessor; `.if_none_match.include?` raised NoMethodError and turned
+      # every such request into a 500, which hid all banners.
+      banner = BannerCarousel::Banner.create!(banner_attributes)
+      allow_any_instance_of(ActionDispatch::Request)
+        .to receive(:if_none_match).and_return(nil)
+
+      get "/banner-carousel/banners.json", params: { preload: "1" }
+
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["banners"].map { |item| item["id"] }).to eq(
+        [banner.id],
+      )
+    end
+
     it "invalidates the cached payload when an admin reorders banners" do
       first = BannerCarousel::Banner.create!(banner_attributes(position: 0))
       second =
