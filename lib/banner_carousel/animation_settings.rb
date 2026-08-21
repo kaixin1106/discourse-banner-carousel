@@ -9,7 +9,7 @@ module BannerCarousel
     end
 
     def self.values
-      @values ||= %w[overlay slide].map do |value|
+      @values ||= %w[overlay slide fade none].map do |value|
         {
           name: "discourse_banner_carousel.animation_modes.#{value}",
           value: value,
@@ -31,6 +31,44 @@ module BannerCarousel
       @values ||= %w[gentle smooth snappy linear].map do |value|
         {
           name: "discourse_banner_carousel.animation_easings.#{value}",
+          value: value,
+        }
+      end
+    end
+
+    def self.translate_names?
+      true
+    end
+  end
+
+  class CopyStyleSetting < EnumSiteSetting
+    def self.valid_value?(value)
+      values.any? { |option| option[:value] == value }
+    end
+
+    def self.values
+      @values ||= %w[bar scrim].map do |value|
+        {
+          name: "discourse_banner_carousel.copy_styles.#{value}",
+          value: value,
+        }
+      end
+    end
+
+    def self.translate_names?
+      true
+    end
+  end
+
+  class CopyPositionSetting < EnumSiteSetting
+    def self.valid_value?(value)
+      values.any? { |option| option[:value] == value }
+    end
+
+    def self.values
+      @values ||= %w[bottom_left center bottom_center].map do |value|
+        {
+          name: "discourse_banner_carousel.copy_positions.#{value}",
           value: value,
         }
       end

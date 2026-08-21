@@ -61,6 +61,21 @@ RSpec.describe BannerCarousel::BannersController do
       expect(response.parsed_body["banners"].map { |banner| banner["id"] }).to eq([all_pages.id])
     end
 
+    it "returns every active banner regardless of scope for the boot preload" do
+      home = BannerCarousel::Banner.create!(banner_attributes(page_scope: "home", position: 0))
+      discovery =
+        BannerCarousel::Banner.create!(banner_attributes(page_scope: "discovery", position: 1))
+      topic = BannerCarousel::Banner.create!(banner_attributes(page_scope: "topic", position: 2))
+      BannerCarousel::Banner.create!(banner_attributes(enabled: false, page_scope: "all"))
+
+      get "/banner-carousel/banners.json", params: { preload: "1" }
+
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["banners"].map { |banner| banner["id"] }).to eq(
+        [home.id, discovery.id, topic.id],
+      )
+    end
+
     it "treats category scope as public page targeting" do
       all_pages = BannerCarousel::Banner.create!(banner_attributes(page_scope: "all"))
       category_banner =

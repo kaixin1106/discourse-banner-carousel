@@ -16,6 +16,15 @@ en:
       animation_modes:
         overlay: "Overlay"
         slide: "Slide"
+        fade: "Fade"
+        none: "None"
+      copy_styles:
+        bar: "Solid bar"
+        scrim: "Gradient scrim"
+      copy_positions:
+        bottom_left: "Bottom left"
+        center: "Center"
+        bottom_center: "Bottom center"
       animation_easings:
         gentle: "Gentle"
         smooth: "Smooth"

@@ -60,6 +60,12 @@ acceptance("Admin - Banner carousel", function (needs) {
   });
 
   needs.pretender((server, helper) => {
+    server.get("/banner-carousel/banners.json", () =>
+      helper.response({
+        banners: banners.map((banner) => ({ ...banner })),
+      })
+    );
+
     server.get("/admin/plugins/discourse-banner-carousel.json", () =>
       helper.response({
         id: "discourse-banner-carousel",

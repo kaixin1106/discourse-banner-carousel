@@ -6,18 +6,47 @@ import { action } from "@ember/object";
 import didInsert from "@ember/render-modifiers/modifiers/did-insert";
 import willDestroy from "@ember/render-modifiers/modifiers/will-destroy";
 import { service } from "@ember/service";
+import { htmlSafe } from "@ember/template";
 import { ajax } from "discourse/lib/ajax";
 import { defaultHomepage } from "discourse/lib/utilities";
 import { eq } from "discourse/truth-helpers";
 import DButton from "discourse/ui-kit/d-button";
 import { i18n } from "discourse-i18n";
 import BannerCarouselSlide from "discourse/plugins/discourse-banner-carousel/discourse/components/banner-carousel-slide";
+import {
+  takePreloadedBanners,
+  whenPreloadListReady,
+} from "discourse/plugins/discourse-banner-carousel/discourse/lib/banner-preload";
 
-export const AUTOPLAY_DELAY = 6000;
+// Fallback autoplay delay, kept in sync with the
+// discourse_banner_carousel_autoplay_interval site setting default.
+export const DEFAULT_AUTOPLAY_SECONDS = 5;
+export const MIN_AUTOPLAY_SECONDS = 1;
+export const AUTOPLAY_DELAY = DEFAULT_AUTOPLAY_SECONDS * 1000;
 export const SCHEDULE_REFRESH_DELAY = 60_000;
+export const RETRY_DELAY = 5_000;
 
-const ANIMATION_MODES = new Set(["overlay", "slide"]);
+// Transition duration fallbacks, kept in sync with the
+// discourse_banner_carousel_animation_duration site setting bounds.
+export const DEFAULT_ANIMATION_DURATION = 420;
+export const MIN_ANIMATION_DURATION = 150;
+export const MAX_ANIMATION_DURATION = 1500;
+
+// Touch drag gesture tuning.
+export const DRAG_ACTIVATE_PIXELS = 10;
+export const DRAG_COMMIT_MIN_PIXELS = 40;
+export const DRAG_COMMIT_RATIO = 0.18;
+export const DRAG_RESISTANCE = 0.85;
+export const DRAG_SETTLE_MS = 220;
+
+// Remembers an explicit user pause across page loads. The key is exported so
+// tests can clear the browser storage between cases.
+export const PAUSE_STORAGE_KEY = "discourse_banner_carousel_user_paused";
+
+const ANIMATION_MODES = new Set(["overlay", "slide", "fade", "none"]);
 const ANIMATION_EASINGS = new Set(["gentle", "smooth", "snappy", "linear"]);
+const COPY_STYLES = new Set(["bar", "scrim"]);
+const COPY_POSITIONS = new Set(["bottom_left", "center", "bottom_center"]);
 
 export function routeScopeFor(
   routeName,
@@ -50,6 +79,40 @@ export function routeScopeFor(
   return "all";
 }
 
+// Pure decision helper for the touch swipe gesture so it can be unit tested
+// without dispatching pointer events.
+export function swipeDecision({ dx, dy, width }) {
+  const threshold = Math.max(
+    DRAG_COMMIT_MIN_PIXELS,
+    (width || 0) * DRAG_COMMIT_RATIO
+  );
+  if (Math.abs(dx) < threshold || Math.abs(dx) <= Math.abs(dy)) {
+    return null;
+  }
+  return dx < 0 ? "forward" : "backward";
+}
+
+function readStoredPause() {
+  try {
+    return window.localStorage.getItem(PAUSE_STORAGE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function writeStoredPause(paused) {
+  try {
+    if (paused) {
+      window.localStorage.setItem(PAUSE_STORAGE_KEY, "1");
+    } else {
+      window.localStorage.removeItem(PAUSE_STORAGE_KEY);
+    }
+  } catch {
+    // Private browsing modes can deny storage access; pausing then simply
+    // lasts for the current page only.
+  }
+}
+
 function numberedBanners(banners) {
   return banners.map((banner, index) => ({ banner, number: index + 1 }));
 }
@@ -62,8 +125,6 @@ export default class BannerCarousel extends Component {
   @tracked currentIndex = 0;
   @tracked loading = true;
   @tracked failed = false;
-  @tracked pointerInside = false;
-  @tracked focusWithin = false;
   @tracked userPaused = false;
   @tracked routeName = "";
   @tracked routeURL;
@@ -71,12 +132,40 @@ export default class BannerCarousel extends Component {
   @tracked previousNumber;
   @tracked transitionDirection;
   @tracked transitionSequence = 0;
+  @tracked autoplaying = false;
+  @tracked dragOffset = 0;
+  @tracked dragActive = false;
+  @tracked dragSettling = false;
+  @tracked dragUnderBanner;
+  @tracked dragUnderNumber = 0;
 
   timer = null;
   scheduleTimer = null;
+  settleTimer = null;
   reducedMotion = false;
   requestToken = 0;
   destroyed = false;
+  dragPointerId = null;
+  dragStartX = null;
+  dragStartY = null;
+  dragTargetIndex = 0;
+
+  constructor() {
+    super(...arguments);
+    this.userPaused = readStoredPause();
+    // The router fires this after every settled transition, including the
+    // initial boot transition. didInsert can run before that transition has
+    // settled (currentRoute/currentRouteName are still empty), so listening
+    // here guarantees we always fetch with the real route instead of the
+    // catch-all "all" scope.
+    this.router.on("routeDidChange", this, this.onRouteChange);
+    if (typeof document !== "undefined") {
+      document.addEventListener(
+        "visibilitychange",
+        this.onVisibilityChange
+      );
+    }
+  }
 
   get currentBanner() {
     return this.visibleBanners[this.currentIndex] || this.visibleBanners[0];
@@ -87,9 +176,9 @@ export default class BannerCarousel extends Component {
   }
 
   get announcementMode() {
-    return this.userPaused || this.pointerInside || this.focusWithin
-      ? "polite"
-      : "off";
+    // Announce slide changes politely only while the visitor has rotation
+    // paused; otherwise the carousel is decorative background motion.
+    return this.userPaused ? "polite" : "off";
   }
 
   get shouldRender() {
@@ -122,7 +211,11 @@ export default class BannerCarousel extends Component {
   }
 
   get transitionClass() {
-    if (!this.transitionDirection || this.reducedMotion) {
+    if (
+      !this.transitionDirection ||
+      this.reducedMotion ||
+      this.animationMode === "none"
+    ) {
       return "";
     }
 
@@ -144,17 +237,76 @@ export default class BannerCarousel extends Component {
     return `dbc-animation-${this.animationMode} dbc-easing-${this.animationEasing}`;
   }
 
-  @action
-  setup() {
-    this.router.on("routeDidChange", this.onRouteChange);
-    // In production (SSR + hydration) the first routeDidChange can fire before
-    // this component mounts, so the subscription above misses it. When the
-    // route is already resolved at mount time, request once immediately.
-    // In tests the component mounts before the first routeDidChange (route not
-    // yet resolved), so the subscription catches it and we skip the duplicate.
-    if (this.router.currentRoute || this.router.currentRouteName) {
-      this.requestBanners(this.router.currentRoute);
+  get copyStyle() {
+    const style = this.siteSettings.discourse_banner_carousel_copy_style;
+    return COPY_STYLES.has(style) ? style : "bar";
+  }
+
+  get copyPosition() {
+    const position =
+      this.siteSettings.discourse_banner_carousel_copy_position;
+    return COPY_POSITIONS.has(position) ? position : "bottom_left";
+  }
+
+  get copySettingsClass() {
+    return `dbc-copy-${this.copyStyle} dbc-pos-${this.copyPosition}`;
+  }
+
+  get kenBurnsClass() {
+    return this.siteSettings.discourse_banner_carousel_ken_burns
+      ? "dbc-ken-burns"
+      : "";
+  }
+
+  get animationDuration() {
+    const duration = Number(
+      this.siteSettings.discourse_banner_carousel_animation_duration
+    );
+    if (!Number.isFinite(duration)) {
+      return DEFAULT_ANIMATION_DURATION;
     }
+    return Math.min(
+      MAX_ANIMATION_DURATION,
+      Math.max(MIN_ANIMATION_DURATION, duration)
+    );
+  }
+
+  // Custom properties consumed by the stylesheet: the transition duration and
+  // the autoplay interval (used by the Ken Burns zoom and the dot progress).
+  get viewportStyle() {
+    return htmlSafe(
+      `--dbc-animation-duration: ${this.animationDuration}ms; --dbc-autoplay-delay: ${this.autoplayDelay}ms;`
+    );
+  }
+
+  get incomingLayerStyle() {
+    if (this.dragOffset === 0 && !this.dragSettling) {
+      return undefined;
+    }
+    return htmlSafe(`transform: translate3d(${this.dragOffset}px, 0, 0);`);
+  }
+
+  get autoplayDelay() {
+    const seconds = Number(
+      this.siteSettings.discourse_banner_carousel_autoplay_interval
+    );
+    if (!Number.isFinite(seconds) || seconds < MIN_AUTOPLAY_SECONDS) {
+      return AUTOPLAY_DELAY;
+    }
+    return seconds * 1000;
+  }
+
+  @action
+  loadBanners() {
+    if (
+      this.routeName === this.router.currentRouteName &&
+      this.routeURL === this.router.currentURL
+    ) {
+      // A routeDidChange that settled between construction and insertion has
+      // already requested banners for this exact route state.
+      return;
+    }
+    return this.requestBanners(this.router.currentRoute);
   }
 
   async requestBanners(routeInfo, { background = false } = {}) {
@@ -166,11 +318,10 @@ export default class BannerCarousel extends Component {
     const previousBannerId = background ? this.currentBanner?.id : null;
     this.stopAutoplay();
     this.stopScheduleRefresh();
+    this.resetDrag();
     this.loading = !background;
     if (!background) {
       this.failed = false;
-      this.pointerInside = false;
-      this.focusWithin = false;
     }
     this.routeName = routeInfo?.name || this.router.currentRouteName || "";
     this.routeURL = this.router.currentURL;
@@ -182,6 +333,45 @@ export default class BannerCarousel extends Component {
       this.banners = [];
       this.stopAutoplay();
       this.loading = false;
+      return;
+    }
+
+    // During app boot the router may not have settled yet: both currentRoute
+    // and currentRouteName can be empty. Requesting now would ask for the
+    // catch-all "all" scope and silently render nothing even when route-scoped
+    // banners exist. Wait for the first routeDidChange instead (the constructor
+    // subscription calls onRouteChange once the real route is known).
+    if (!this.routeName) {
+      this.loading = false;
+      return;
+    }
+
+    // The boot preload (see api-initializers/banner-carousel-preload) warms
+    // the browser cache while the splash screen is still visible. Use its
+    // banner list when available so the first render needs no extra request.
+    // The preload never blocks app boot, but this first load gives an
+    // in-flight preload list one settled microtask so warm starts stay
+    // deterministic; a failed or absent preload simply falls through to the
+    // regular route-scoped request below.
+    let preloaded = !background ? takePreloadedBanners() : null;
+    if (!preloaded && !background) {
+      await whenPreloadListReady();
+      if (requestToken !== this.requestToken || this.destroyed) {
+        return;
+      }
+      preloaded = takePreloadedBanners();
+    }
+    if (preloaded) {
+      this.failed = false;
+      this.banners = preloaded;
+      const preservedIndex = this.visibleBanners.findIndex(
+        (banner) => banner.id === previousBannerId
+      );
+      this.clearTransition();
+      this.currentIndex = preservedIndex >= 0 ? preservedIndex : 0;
+      this.loading = false;
+      this.startAutoplay();
+      this.scheduleRefresh();
       return;
     }
 
@@ -216,16 +406,49 @@ export default class BannerCarousel extends Component {
 
   @action
   onRouteChange() {
+    if (
+      this.routeName === this.router.currentRouteName &&
+      this.routeURL === this.router.currentURL
+    ) {
+      // The route state hasn't changed since the last fetch — didInsert or a
+      // previous routeDidChange handler already loaded the right banners.
+      return;
+    }
     this.requestBanners(this.router.currentRoute);
   }
 
   @action
+  onVisibilityChange() {
+    if (this.destroyed || typeof document === "undefined") {
+      return;
+    }
+    if (document.hidden) {
+      // Hidden tabs must not burn battery on autoplay timers or background
+      // polling; both resume from the normal cadence when the tab returns.
+      this.stopAutoplay();
+      this.stopScheduleRefresh();
+    } else if (!this.isAdminRoute && this.routeName) {
+      // Refresh once immediately so banners changed while hidden show up
+      // right away; the background request also restarts autoplay and the
+      // refresh cadence when it settles.
+      this.requestBanners(this.router.currentRoute, { background: true });
+    }
+  }
+
+  @action
   teardown() {
-    this.router.off("routeDidChange", this.onRouteChange);
+    this.router.off("routeDidChange", this, this.onRouteChange);
+    if (typeof document !== "undefined") {
+      document.removeEventListener(
+        "visibilitychange",
+        this.onVisibilityChange
+      );
+    }
     this.destroyed = true;
     this.requestToken += 1;
     this.stopAutoplay();
     this.stopScheduleRefresh();
+    this.resetDrag();
   }
 
   @action
@@ -235,10 +458,14 @@ export default class BannerCarousel extends Component {
       return;
     }
 
+    // After a failed foreground load nothing is visible, so retry quickly
+    // instead of waiting a full minute. Once a retry succeeds, this.failed is
+    // cleared and the normal 60s refresh interval takes over.
+    const delay = this.failed ? RETRY_DELAY : SCHEDULE_REFRESH_DELAY;
     this.scheduleTimer = window.setTimeout(() => {
       this.scheduleTimer = null;
       this.requestBanners(this.router.currentRoute, { background: true });
-    }, SCHEDULE_REFRESH_DELAY);
+    }, delay);
   }
 
   @action
@@ -254,15 +481,18 @@ export default class BannerCarousel extends Component {
     this.stopAutoplay();
     if (
       !this.hasMultipleBanners ||
-      this.pointerInside ||
-      this.focusWithin ||
       this.userPaused ||
+      this.dragActive ||
       this.reducedMotion ||
       typeof window === "undefined"
     ) {
       return;
     }
-    this.timer = window.setInterval(() => this.next(), AUTOPLAY_DELAY);
+    if (this.autoplaying && this.timer !== null) {
+      return;
+    }
+    this.autoplaying = true;
+    this.timer = window.setInterval(() => this.next(), this.autoplayDelay);
   }
 
   @action
@@ -271,27 +501,18 @@ export default class BannerCarousel extends Component {
       window.clearInterval(this.timer);
       this.timer = null;
     }
-  }
-
-  @action
-  setPointerInside(value) {
-    this.pointerInside = value;
-    if (value) {
-      this.stopAutoplay();
-    } else {
-      this.startAutoplay();
+    // Skip redundant writes: defensive stopAutoplay() calls run on every
+    // request cycle, and writing an unchanged tracked property from a
+    // render-adjacent path trips Ember's autotracking assertion.
+    if (this.autoplaying) {
+      this.autoplaying = false;
     }
-  }
-
-  @action
-  focusIn() {
-    this.focusWithin = true;
-    this.stopAutoplay();
   }
 
   @action
   toggleAutoplay() {
     this.userPaused = !this.userPaused;
+    writeStoredPause(this.userPaused);
     if (this.userPaused) {
       this.stopAutoplay();
     } else {
@@ -323,7 +544,7 @@ export default class BannerCarousel extends Component {
   }
 
   moveTo(index, direction) {
-    if (this.reducedMotion) {
+    if (this.reducedMotion || this.animationMode === "none") {
       this.clearTransition();
     } else {
       this.previousBanner = this.currentBanner;
@@ -332,6 +553,10 @@ export default class BannerCarousel extends Component {
       this.transitionSequence += 1;
     }
     this.currentIndex = index;
+    // Restart the interval phase so the remaining time matches the freshly
+    // reset progress line after manual navigation. startAutoplay() is a
+    // no-op when rotation is paused, reduced, or a drag is in progress.
+    this.startAutoplay();
   }
 
   clearTransition() {
@@ -365,11 +590,120 @@ export default class BannerCarousel extends Component {
   }
 
   @action
-  handleFocusout(event) {
-    if (!event.currentTarget.contains(event.relatedTarget)) {
-      this.focusWithin = false;
-      this.startAutoplay();
+  dragStart(event) {
+    // Touch and pen only: a mouse drag would fight with text selection and
+    // link clicks on desktop.
+    if (event.pointerType === "mouse") {
+      return;
     }
+    if (!this.hasMultipleBanners || this.destroyed) {
+      return;
+    }
+    if (this.dragPointerId !== null) {
+      return;
+    }
+    this.dragPointerId = event.pointerId;
+    this.dragStartX = event.clientX;
+    this.dragStartY = event.clientY;
+  }
+
+  @action
+  dragMove(event) {
+    if (this.dragPointerId === null || event.pointerId !== this.dragPointerId) {
+      return;
+    }
+    const dx = event.clientX - this.dragStartX;
+    const dy = event.clientY - this.dragStartY;
+
+    if (!this.dragActive) {
+      // Activate on a clearly horizontal intent so vertical page scrolling
+      // keeps working (the viewport also declares touch-action: pan-y).
+      if (
+        Math.abs(dx) <= DRAG_ACTIVATE_PIXELS ||
+        Math.abs(dx) <= Math.abs(dy) * 1.2
+      ) {
+        return;
+      }
+      const count = this.visibleBanners.length;
+      if (count < 2) {
+        this.resetDrag();
+        return;
+      }
+      const forward = dx < 0;
+      const targetIndex = forward
+        ? (this.currentIndex + 1) % count
+        : (this.currentIndex - 1 + count) % count;
+      this.dragActive = true;
+      this.dragTargetIndex = targetIndex;
+      this.dragUnderBanner = this.visibleBanners[targetIndex];
+      this.dragUnderNumber = targetIndex + 1;
+      this.stopAutoplay();
+    }
+
+    this.dragOffset = dx * DRAG_RESISTANCE;
+  }
+
+  @action
+  dragEnd(event) {
+    if (this.dragPointerId === null || event.pointerId !== this.dragPointerId) {
+      return;
+    }
+    const wasActive = this.dragActive;
+    const offset = this.dragOffset;
+    const targetIndex = this.dragTargetIndex;
+    this.dragPointerId = null;
+    this.dragStartX = null;
+    this.dragStartY = null;
+    this.dragActive = false;
+
+    if (!wasActive) {
+      return;
+    }
+
+    const width = event.currentTarget?.getBoundingClientRect?.().width || 0;
+    const direction = offset < 0 ? "forward" : "backward";
+    const commits =
+      swipeDecision({ dx: offset, dy: 0, width }) === direction &&
+      targetIndex !== this.currentIndex;
+
+    // Spring the dragged layer back to rest (possibly swapping its banner to
+    // the committed target) while the underlay keeps the previous frame
+    // visible, then drop the underlay once the settle transition ends.
+    this.dragSettling = true;
+    this.dragOffset = 0;
+    if (commits) {
+      this.clearTransition();
+      this.currentIndex = targetIndex;
+    }
+    if (typeof window !== "undefined") {
+      this.settleTimer = window.setTimeout(() => {
+        this.settleTimer = null;
+        this.dragSettling = false;
+        this.dragUnderBanner = undefined;
+        this.dragUnderNumber = 0;
+      }, DRAG_SETTLE_MS);
+    } else {
+      this.dragSettling = false;
+      this.dragUnderBanner = undefined;
+      this.dragUnderNumber = 0;
+    }
+    this.startAutoplay();
+  }
+
+  resetDrag() {
+    if (this.settleTimer !== null && typeof window !== "undefined") {
+      window.clearTimeout(this.settleTimer);
+      this.settleTimer = null;
+    }
+    this.dragPointerId = null;
+    this.dragStartX = null;
+    this.dragStartY = null;
+    this.dragTargetIndex = 0;
+    this.dragActive = false;
+    this.dragSettling = false;
+    this.dragOffset = 0;
+    this.dragUnderBanner = undefined;
+    this.dragUnderNumber = 0;
   }
 
   matchesRoute(banner) {
@@ -390,25 +724,32 @@ export default class BannerCarousel extends Component {
     ></span>
     {{#if this.shouldRender}}
       <section
-        class="dbc-banner-carousel"
+        class="dbc-banner-carousel
+          {{if this.autoplaying 'dbc-is-autoplaying'}}
+          {{if this.userPaused 'dbc-is-user-paused'}}"
         role="region"
         aria-roledescription="carousel"
         aria-label={{i18n "discourse_banner_carousel.carousel_label"}}
         tabindex="0"
         {{on "keydown" this.handleKeydown}}
-        {{on "mouseenter" (fn this.setPointerInside true)}}
-        {{on "mouseleave" (fn this.setPointerInside false)}}
-        {{on "focusin" this.focusIn}}
-        {{on "focusout" this.handleFocusout}}
       >
         <div
           class="dbc-banner-carousel__viewport
             {{this.animationSettingsClass}}
-            {{this.transitionClass}}"
+            {{this.copySettingsClass}}
+            {{this.kenBurnsClass}}
+            {{this.transitionClass}}
+            {{if this.dragActive 'dbc-is-dragging'}}"
+          style={{this.viewportStyle}}
           aria-live={{this.announcementMode}}
+          {{on "pointerdown" this.dragStart}}
+          {{on "pointermove" this.dragMove}}
+          {{on "pointerup" this.dragEnd}}
+          {{on "pointercancel" this.dragEnd}}
         >
           <div
             class="dbc-banner-carousel__layer --incoming"
+            style={{this.incomingLayerStyle}}
             {{on "animationend" this.finishTransition}}
           >
             {{#if this.currentBanner.target_url}}
@@ -430,6 +771,19 @@ export default class BannerCarousel extends Component {
               />
             {{/if}}
           </div>
+
+          {{#if this.dragUnderBanner}}
+            <div
+              class="dbc-banner-carousel__layer --under"
+              aria-hidden="true"
+            >
+              <BannerCarouselSlide
+                @banner={{this.dragUnderBanner}}
+                @number={{this.dragUnderNumber}}
+                @total={{this.visibleBanners.length}}
+              />
+            </div>
+          {{/if}}
 
           {{#if this.previousBanner}}
             <div
@@ -481,7 +835,10 @@ export default class BannerCarousel extends Component {
                     number=item.number
                   }}
                   {{on "click" (fn this.select index)}}
-                ></button>
+                ><span
+                    class="dbc-banner-carousel__dot-fill"
+                    aria-hidden="true"
+                  ></span></button>
               {{/each}}
             </div>
             <DButton

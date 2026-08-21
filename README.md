@@ -107,13 +107,43 @@ Enable `Use blank image placeholder` to create a text-only banner without an
 image. When no banner is active for the current route, the plugin renders no
 visible carousel or empty spacing.
 
+### Banner preloading during boot
+
+While the forum is loading, the plugin fetches the list of every active banner
+and warms its desktop and mobile images in the browser cache. This preload is
+deliberately **non-blocking**: it never delays the first paint or keeps the
+native splash screen visible, so the forum always appears exactly as fast as
+it would without the plugin. If the preloaded list is ready before the
+carousel's first route-scoped load, the carousel renders straight from it with
+no extra request; otherwise it falls back to its regular request and simply
+benefits from the warmed image cache. A failed preload request fails open.
+
 Open **Admin -> Plugins -> Banner carousel -> Settings** to configure motion.
-`Animation mode` provides two options: `Overlay` moves the incoming image over
-the stationary old image, while `Slide` moves both images together in the same
-direction. `Animation easing` provides Gentle, Smooth, Snappy, and Linear speed
-curves. In both modes the old image remains rendered until the incoming image
-has fully arrived. Animation and autoplay are disabled when the user prefers
-reduced motion.
+`Animation mode` provides four options: `Overlay` moves the incoming image over
+the stationary old image, `Slide` moves both images together in the same
+direction, `Fade` dissolves the incoming image in over the stationary one, and
+`None` switches instantly. `Animation easing` provides Gentle, Smooth, Snappy,
+and Linear speed curves, and `Animation duration` controls how long the
+transition takes (150–1500 ms, default 420 ms). In the animated modes the old
+image remains rendered until the incoming image has fully arrived.
+
+`Copy style` controls how titles and subtitles are presented: `Solid bar`
+shows them on a strip below the image, while `Gradient scrim` blends them into
+a gradient over the image itself. `Copy position` places them at the bottom
+left (default), centered, or bottom center. `Ken Burns effect` slowly zooms
+banner images while they are shown for a subtle cinematic feel.
+
+`Autoplay interval` accepts a number of seconds (minimum 1, default 5) and
+controls how long each banner stays on screen before the carousel
+automatically switches to the next one; while autoplay runs, the active dot is
+replaced by a short rounded line that fills up as the autoplay progress and
+resets on every slide change. Autoplay keeps running while visitors hover,
+focus, or click anywhere in the carousel — only the pause button (remembered
+across page loads on the same device) stops it. Visitors can swipe
+horizontally on touch devices to change banners, and the carousel pauses both
+rotation and background polling while the tab is hidden. Animation, autoplay
+progress, and the Ken Burns effect are disabled when the user prefers reduced
+motion.
 
 ## Upgrade
 

@@ -2,6 +2,11 @@ zh_CN:
   site_settings:
     discourse_banner_carousel_animation_mode: "切换横幅时使用的动画模式。覆盖：新图覆盖旧图；滑动：新旧图片同步移动。"
     discourse_banner_carousel_animation_easing: "横幅切换动画使用的速度曲线。"
+    discourse_banner_carousel_autoplay_interval: "每张横幅展示的时长（单位：秒），超过该时间后自动切换到下一张。"
+    discourse_banner_carousel_animation_duration: "横幅切换动画的时长（单位：毫秒）。"
+    discourse_banner_carousel_copy_style: "横幅标题与副标题的呈现方式。色条：显示在图片下方的实色条内；渐变遮罩：以渐变形式叠加在图片上。"
+    discourse_banner_carousel_copy_position: "横幅标题与副标题在横幅上的位置。"
+    discourse_banner_carousel_ken_burns: "展示期间缓慢放大横幅图片，营造细腻的电影感效果。"
   discourse_banner_carousel:
     title: "横幅轮播"
     errors:

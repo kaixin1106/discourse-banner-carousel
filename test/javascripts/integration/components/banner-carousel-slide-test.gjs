@@ -25,10 +25,53 @@ module("Integration | Component | BannerCarouselSlide", function (hooks) {
 
     assert
       .dom(".dbc-banner-carousel__image")
-      .hasAttribute("src", "https://cdn.example.test/desktop.png");
+      .hasAttribute("src", "https://cdn.example.test/desktop.png")
+      .hasAttribute("decoding", "async");
     assert
       .dom(".dbc-banner-carousel__slide source")
       .hasAttribute("srcset", "https://cdn.example.test/mobile.png");
+  });
+
+  test("passes intrinsic dimensions through to the image", async function (assert) {
+    await render(
+      <template>
+        <BannerCarouselSlide
+          @banner={{hash
+            alt_text="Sized"
+            image_url="https://cdn.example.test/desktop.png"
+            image_width=1200
+            image_height=400
+          }}
+          @number={{1}}
+          @total={{1}}
+        />
+      </template>
+    );
+
+    assert
+      .dom(".dbc-banner-carousel__image")
+      .hasAttribute("width", "1200")
+      .hasAttribute("height", "400");
+  });
+
+  test("omits dimension attributes when the banner has none", async function (assert) {
+    await render(
+      <template>
+        <BannerCarouselSlide
+          @banner={{hash
+            alt_text="Unsized"
+            image_url="https://cdn.example.test/external.png"
+          }}
+          @number={{1}}
+          @total={{1}}
+        />
+      </template>
+    );
+
+    assert
+      .dom(".dbc-banner-carousel__image")
+      .doesNotHaveAttribute("width")
+      .doesNotHaveAttribute("height");
   });
 
   test("does not render a copy overlay for an image-only banner", async function (assert) {

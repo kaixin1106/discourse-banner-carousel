@@ -31,6 +31,9 @@ export default <template>
           class="dbc-banner-carousel__image"
           src={{@banner.image_url}}
           alt={{@banner.alt_text}}
+          width={{@banner.image_width}}
+          height={{@banner.image_height}}
+          decoding="async"
         />
       </picture>
     {{else}}

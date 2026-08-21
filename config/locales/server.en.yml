@@ -2,6 +2,11 @@ en:
   site_settings:
     discourse_banner_carousel_animation_mode: "Animation mode used when changing banners. Overlay moves the new banner over the old one; Slide moves both banners together."
     discourse_banner_carousel_animation_easing: "Speed curve used by banner transitions."
+    discourse_banner_carousel_autoplay_interval: "Number of seconds each banner is shown before automatically switching to the next one."
+    discourse_banner_carousel_animation_duration: "Duration of the banner transition animation in milliseconds."
+    discourse_banner_carousel_copy_style: "Presentation of banner titles and subtitles. Bar shows them on a solid strip below the image; Scrim blends them into a gradient over the image."
+    discourse_banner_carousel_copy_position: "Position of banner titles and subtitles on the banner."
+    discourse_banner_carousel_ken_burns: "Slowly zoom banner images while they are shown for a subtle cinematic effect."
   discourse_banner_carousel:
     title: "Banner carousel"
     errors:

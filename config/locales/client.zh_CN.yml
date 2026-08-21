@@ -16,6 +16,15 @@ zh_CN:
       animation_modes:
         overlay: "覆盖"
         slide: "滑动"
+        fade: "淡入淡出"
+        none: "无动画"
+      copy_styles:
+        bar: "实色条"
+        scrim: "渐变遮罩"
+      copy_positions:
+        bottom_left: "左下角"
+        center: "居中"
+        bottom_center: "底部居中"
       animation_easings:
         gentle: "柔和"
         smooth: "平滑"

@@ -9,3 +9,28 @@ discourse_banner_carousel:
     client: true
     type: enum
     enum: "BannerCarousel::AnimationEasingSetting"
+  discourse_banner_carousel_autoplay_interval:
+    default: 5
+    client: true
+    type: integer
+    min: 1
+  discourse_banner_carousel_animation_duration:
+    default: 420
+    client: true
+    type: integer
+    min: 150
+    max: 1500
+  discourse_banner_carousel_copy_style:
+    default: "bar"
+    client: true
+    type: enum
+    enum: "BannerCarousel::CopyStyleSetting"
+  discourse_banner_carousel_copy_position:
+    default: "bottom_left"
+    client: true
+    type: enum
+    enum: "BannerCarousel::CopyPositionSetting"
+  discourse_banner_carousel_ken_burns:
+    default: false
+    client: true
+    type: bool

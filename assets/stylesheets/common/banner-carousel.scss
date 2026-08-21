@@ -9,13 +9,18 @@
   --dbc-text: var(--meowpy-text, var(--primary));
   --dbc-border: var(--meowpy-border, var(--primary-low));
   --dbc-accent: var(--meowpy-brand, var(--tertiary));
+  --dbc-card-radius: 0.75rem;
+  background: var(--dbc-surface);
+  border: 1px solid var(--dbc-border);
+  border-radius: var(--dbc-card-radius);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
   box-sizing: border-box;
   display: block;
   isolation: isolate;
-  margin: 0 auto;
+  margin: 0.75rem auto 0;
   max-width: var(--d-max-width);
   outline: none;
-  overflow-x: clip;
+  overflow: hidden;
   padding: 0;
   position: relative;
   width: 100%;
@@ -32,6 +37,19 @@ html.desktop-view body.has-sidebar-page .dbc-banner-carousel {
   );
 }
 
+// Below the desktop breakpoint the card keeps clear of the viewport edges
+// instead of spanning them. This covers both the mobile range (< 40rem) and
+// the narrow-desktop range (40rem–48rem) where the sidebar is hidden and the
+// card would otherwise run edge to edge. The desktop selector is repeated so
+// the override wins the tie against the rule above.
+@include viewport.until(md) {
+  .dbc-banner-carousel,
+  html.desktop-view body.has-sidebar-page .dbc-banner-carousel {
+    margin-inline: 0.75rem;
+    width: auto;
+  }
+}
+
 .dbc-banner-carousel:focus-visible {
   box-shadow: 0 0 0 2px var(--dbc-accent);
 }
@@ -42,12 +60,14 @@ html.desktop-view body.has-sidebar-page .dbc-banner-carousel {
   --dbc-incoming-start: 100%;
   --dbc-outgoing-end: -100%;
   background: var(--dbc-surface);
-  border-block: 1px solid var(--dbc-border);
   color: var(--dbc-text);
   display: grid;
   min-height: 5rem;
   overflow: hidden;
   position: relative;
+  // Horizontal swipes belong to the carousel gesture; vertical pans keep
+  // scrolling the page normally.
+  touch-action: pan-y;
 }
 
 .dbc-banner-carousel__layer {
@@ -60,7 +80,8 @@ html.desktop-view body.has-sidebar-page .dbc-banner-carousel {
     z-index: 1;
   }
 
-  &.--outgoing {
+  &.--outgoing,
+  &.--under {
     inset: 0;
     pointer-events: none;
     position: absolute;
@@ -72,8 +93,26 @@ html.desktop-view body.has-sidebar-page .dbc-banner-carousel {
 .dbc-banner-carousel__layer.--outgoing > .dbc-banner-carousel__slide,
 .dbc-banner-carousel__layer.--outgoing
   > .dbc-banner-carousel__link
+  > .dbc-banner-carousel__slide,
+.dbc-banner-carousel__layer.--under > .dbc-banner-carousel__link,
+.dbc-banner-carousel__layer.--under > .dbc-banner-carousel__slide,
+.dbc-banner-carousel__layer.--under
+  > .dbc-banner-carousel__link
   > .dbc-banner-carousel__slide {
   height: 100%;
+}
+
+.dbc-banner-carousel__viewport.dbc-is-dragging {
+  user-select: none;
+
+  .dbc-banner-carousel__layer.--incoming {
+    will-change: transform;
+  }
+}
+
+.dbc-banner-carousel__viewport.dbc-is-settling
+  .dbc-banner-carousel__layer.--incoming {
+  transition: transform 200ms cubic-bezier(0.22, 0.61, 0.36, 1);
 }
 
 .dbc-banner-carousel__link {
@@ -138,6 +177,25 @@ html.desktop-view body.has-sidebar-page .dbc-banner-carousel {
 .dbc-banner-carousel__viewport.dbc-animation-slide.dbc-transition-even
   .dbc-banner-carousel__layer.--outgoing {
   animation-name: dbc-banner-slide-out-even;
+}
+
+// Fade mode: the incoming banner dissolves in over the stationary previous
+// banner, reusing the shared duration/timing rules above.
+.dbc-banner-carousel__viewport.dbc-animation-fade.dbc-transition-odd
+  .dbc-banner-carousel__layer.--incoming,
+.dbc-banner-carousel__viewport.dbc-animation-fade.dbc-transition-even
+  .dbc-banner-carousel__layer.--incoming {
+  animation-name: dbc-banner-fade-in;
+}
+
+@keyframes dbc-banner-fade-in {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 1;
+  }
 }
 
 .dbc-banner-carousel__viewport.dbc-is-forward {
@@ -240,19 +298,112 @@ html.desktop-view body.has-sidebar-page .dbc-banner-carousel {
   margin-top: 0.2rem;
 }
 
+// Copy presentation: "bar" keeps the solid strip below the image (default),
+// "scrim" blends the text into a gradient over the image itself.
+.dbc-banner-carousel__viewport.dbc-copy-scrim .dbc-banner-carousel__copy {
+  background: linear-gradient(
+    to top,
+    rgba(0, 0, 0, 0.66),
+    rgba(0, 0, 0, 0)
+  );
+  color: #fff;
+  inset: auto 0 0 0;
+  padding: 2rem 1.25rem 0.85rem;
+  position: absolute;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+}
+
+.dbc-banner-carousel__viewport.dbc-copy-scrim.dbc-pos-center
+  .dbc-banner-carousel__copy {
+  align-items: flex-start;
+  background: rgba(0, 0, 0, 0.32);
+  display: flex;
+  flex-direction: column;
+  inset: 0;
+  justify-content: center;
+  padding: 1.25rem;
+}
+
+// Copy positions. The default is bottom_left; these only adjust alignment.
+.dbc-banner-carousel__viewport.dbc-pos-center .dbc-banner-carousel__copy {
+  align-self: center;
+}
+
+.dbc-banner-carousel__viewport.dbc-pos-bottom_center .dbc-banner-carousel__copy {
+  align-self: end;
+  text-align: center;
+}
+
+// Title and subtitle rise gently once the incoming banner starts its
+// transition; scoped to transition classes so the initial render is static.
+.dbc-banner-carousel__viewport.dbc-transition-odd
+  .dbc-banner-carousel__layer.--incoming
+  .dbc-banner-carousel__copy
+  > p,
+.dbc-banner-carousel__viewport.dbc-transition-even
+  .dbc-banner-carousel__layer.--incoming
+  .dbc-banner-carousel__copy
+  > p {
+  animation: dbc-copy-rise var(--dbc-animation-duration)
+    var(--dbc-animation-easing) both;
+}
+
+.dbc-banner-carousel__viewport.dbc-transition-odd
+  .dbc-banner-carousel__layer.--incoming
+  .dbc-banner-carousel__subtitle,
+.dbc-banner-carousel__viewport.dbc-transition-even
+  .dbc-banner-carousel__layer.--incoming
+  .dbc-banner-carousel__subtitle {
+  animation-delay: calc(var(--dbc-animation-duration) * 0.12);
+}
+
+@keyframes dbc-copy-rise {
+  from {
+    opacity: 0;
+    transform: translateY(0.5rem);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+// Ken Burns: a slow cinematic zoom that lasts for one autoplay interval plus
+// the transition, restarting naturally as each slide mounts its own image.
+.dbc-banner-carousel__viewport.dbc-ken-burns .dbc-banner-carousel__image {
+  animation: dbc-ken-burns
+    calc(var(--dbc-autoplay-delay, 5000ms) + var(--dbc-animation-duration, 420ms))
+    ease-out both;
+}
+
+@keyframes dbc-ken-burns {
+  from {
+    transform: scale(1);
+  }
+
+  to {
+    transform: scale(1.08);
+  }
+}
+
 .dbc-banner-carousel__controls {
   align-items: center;
   display: flex;
   gap: 0.4rem;
   justify-content: center;
   min-width: 0;
-  padding-top: 0.35rem;
+  padding: 0.2rem 0.75rem 0.3rem;
 }
 
 .dbc-banner-carousel__arrow,
 .dbc-banner-carousel__autoplay {
-  min-height: 2rem;
-  min-width: 2rem;
+  align-items: center;
+  display: inline-flex;
+  justify-content: center;
+  min-height: 1.6rem;
+  min-width: 1.6rem;
+  padding: 0;
 }
 
 .dbc-banner-carousel__dots {
@@ -261,7 +412,6 @@ html.desktop-view body.has-sidebar-page .dbc-banner-carousel {
   gap: 0.4rem;
   max-width: min(60vw, 30rem);
   overflow-x: auto;
-  padding-block: 0.1rem;
   scrollbar-width: thin;
 }
 
@@ -271,12 +421,13 @@ html.desktop-view body.has-sidebar-page .dbc-banner-carousel {
   border: 0;
   cursor: pointer;
   display: inline-flex;
-  flex: 0 0 2rem;
-  height: 2rem;
+  flex: 0 0 1.4rem;
+  height: 1.4rem;
   justify-content: center;
   padding: 0;
+  position: relative;
   touch-action: manipulation;
-  width: 2rem;
+  width: 1.4rem;
 }
 
 .dbc-banner-carousel__dot::before {
@@ -286,6 +437,7 @@ html.desktop-view body.has-sidebar-page .dbc-banner-carousel {
   height: 0.55rem;
   transition:
     background-color 150ms ease,
+    opacity 150ms ease,
     transform 150ms ease;
   width: 0.55rem;
 }
@@ -295,6 +447,65 @@ html.desktop-view body.has-sidebar-page .dbc-banner-carousel {
   transform: scale(1.2);
 }
 
+// While autoplay runs, the progress line REPLACES the active dot entirely:
+// the dot circle fades out and the pill-shaped line takes its place. The
+// line is the progress track; the accent fill inside it grows over one
+// autoplay interval. Stopping autoplay (pause button or reduced motion)
+// brings the plain dot back.
+.dbc-is-autoplaying .dbc-banner-carousel__dot.dbc-is-active::before {
+  opacity: 0;
+}
+
+// The replacement line: a short fully-rounded pill centered where the dot
+// was, with the accent fill clipped inside it. It restarts naturally
+// whenever the active dot changes.
+.dbc-banner-carousel__dot-fill {
+  display: block;
+  opacity: 0;
+  pointer-events: none;
+  position: absolute;
+  transition: opacity 150ms ease;
+}
+
+.dbc-banner-carousel__dot-fill::after {
+  background: var(--dbc-accent);
+  border-radius: inherit;
+  content: "";
+  display: block;
+  height: 100%;
+  transform: scaleX(0);
+  transform-origin: left center;
+  width: 100%;
+}
+
+.dbc-is-autoplaying
+  .dbc-banner-carousel__dot.dbc-is-active
+  .dbc-banner-carousel__dot-fill {
+  background: var(--dbc-border);
+  border-radius: 999px;
+  height: 0.25rem;
+  left: 50%;
+  opacity: 1;
+  overflow: hidden;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 1.1rem;
+
+  &::after {
+    animation: dbc-dot-progress var(--dbc-autoplay-delay, 5000ms) linear forwards;
+  }
+}
+
+@keyframes dbc-dot-progress {
+  from {
+    transform: scaleX(0);
+  }
+
+  to {
+    transform: scaleX(1);
+  }
+}
+
 @include viewport.until(md) {
   .dbc-banner-carousel__copy {
     padding: 0.5rem 0.7rem;
@@ -302,12 +513,22 @@ html.desktop-view body.has-sidebar-page .dbc-banner-carousel {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .dbc-banner-carousel__layer {
+  .dbc-banner-carousel__layer,
+  .dbc-banner-carousel__image,
+  .dbc-banner-carousel__copy > p {
     animation: none !important;
+  }
+
+  .dbc-banner-carousel__layer.--incoming {
+    transition: none;
   }
 
   .dbc-banner-carousel__dot::before {
     transition: none;
+  }
+
+  .dbc-banner-carousel__dot-fill {
+    display: none;
   }
 }
 

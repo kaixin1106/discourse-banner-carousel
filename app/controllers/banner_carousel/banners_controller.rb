@@ -12,14 +12,21 @@ module BannerCarousel
     skip_before_action :check_xhr, only: :index
 
     def index
-      route_name = params[:route_name].presence || params[:route].presence
-      if route_name.present?
-        banners = Banner.for_route(route_name: route_name).includes(:upload, :mobile_upload)
+      if preload_request?
+        # The frontend preloads every active banner image while the forum is
+        # still booting, regardless of the page scope, so the carousel can
+        # render instantly once the user enters.
+        banners = Banner.includes(:upload, :mobile_upload).enabled_now.ordered
       else
-        # Without a route (for example, a third-party API client), only banners
-        # explicitly marked for every page are returned.
-        banners =
-          Banner.where(page_scope: "all").includes(:upload, :mobile_upload).enabled_now.ordered
+        route_name = params[:route_name].presence || params[:route].presence
+        if route_name.present?
+          banners = Banner.for_route(route_name: route_name).includes(:upload, :mobile_upload)
+        else
+          # Without a route (for example, a third-party API client), only banners
+          # explicitly marked for every page are returned.
+          banners =
+            Banner.where(page_scope: "all").includes(:upload, :mobile_upload).enabled_now.ordered
+        end
       end
       banners = banners.select(&:publicly_publishable?)
       render_json_dump(banners: serialize_data(banners, BannerSerializer, root: false))
@@ -107,6 +114,10 @@ module BannerCarousel
     end
 
     private
+
+    def preload_request?
+      %w[1 true yes].include?(params[:preload].to_s.downcase)
+    end
 
     def set_banner
       @banner = Banner.find_by(id: params[:id])

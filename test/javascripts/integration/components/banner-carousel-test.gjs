@@ -2,7 +2,6 @@ import { tracked } from "@glimmer/tracking";
 import Evented from "@ember/object/evented";
 import Service from "@ember/service";
 import {
-  blur,
   clearRender,
   click,
   find,
@@ -20,8 +19,14 @@ import { setupRenderingTest } from "discourse/tests/helpers/component-test";
 import pretender, { response } from "discourse/tests/helpers/create-pretender";
 import BannerCarousel, {
   AUTOPLAY_DELAY,
+  DEFAULT_ANIMATION_DURATION,
+  MAX_ANIMATION_DURATION,
+  MIN_ANIMATION_DURATION,
+  PAUSE_STORAGE_KEY,
+  RETRY_DELAY,
   SCHEDULE_REFRESH_DELAY,
 } from "discourse/plugins/discourse-banner-carousel/discourse/components/banner-carousel";
+import { resetBannerPreload } from "discourse/plugins/discourse-banner-carousel/discourse/lib/banner-preload";
 
 const HOME_BANNERS = [
   {
@@ -59,8 +64,16 @@ module("Integration | Component | BannerCarousel", function (hooks) {
   setupRenderingTest(hooks);
 
   hooks.beforeEach(function () {
+    resetBannerPreload();
+    window.localStorage.removeItem(PAUSE_STORAGE_KEY);
     this.siteSettings.discourse_banner_carousel_animation_mode = "overlay";
     this.siteSettings.discourse_banner_carousel_animation_easing = "gentle";
+    this.siteSettings.discourse_banner_carousel_autoplay_interval = 5;
+    this.siteSettings.discourse_banner_carousel_animation_duration =
+      DEFAULT_ANIMATION_DURATION;
+    this.siteSettings.discourse_banner_carousel_copy_style = "bar";
+    this.siteSettings.discourse_banner_carousel_copy_position = "bottom_left";
+    this.siteSettings.discourse_banner_carousel_ken_burns = false;
     this.owner.unregister("service:router");
     this.owner.register("service:router", RouterStub);
     this.router = this.owner.lookup("service:router");
@@ -109,6 +122,29 @@ module("Integration | Component | BannerCarousel", function (hooks) {
       "discovery",
       "an explicit default discovery URL is not treated as the homepage"
     );
+  });
+
+  test("waits for the router to settle before the first request", async function (assert) {
+    // Simulate didInsert running before the initial boot transition settles:
+    // the router has not populated currentRoute/currentRouteName yet.
+    this.router.currentRouteName = "";
+    this.router.currentURL = null;
+    this.router.currentRoute = null;
+
+    await render(<template><BannerCarousel /></template>);
+    await settled();
+
+    assert.deepEqual(
+      this.requests,
+      [],
+      "no request is fired while the route is still unknown"
+    );
+
+    this.router.changeRoute("discovery.latest", "/");
+    await waitFor(".dbc-banner-carousel");
+
+    assert.deepEqual(this.requests, ["home"]);
+    assert.dom(".dbc-banner-carousel__title").hasText("Home one");
   });
 
   test("ignores a stale response from the previous route", async function (assert) {
@@ -163,6 +199,77 @@ module("Integration | Component | BannerCarousel", function (hooks) {
 
     assert.dom(".dbc-banner-carousel__title").hasText("Current topic banner");
     assert.deepEqual(this.requests, ["home", "discovery", "topic"]);
+  });
+
+  test("retries a failed foreground load after RETRY_DELAY", async function (assert) {
+    const clock = sinon.useFakeTimers({
+      shouldAdvanceTime: true,
+      shouldClearNativeTimers: true,
+      toFake: ["setTimeout", "clearTimeout"],
+    });
+    let homeRequests = 0;
+    let resolveRetry;
+
+    pretender.get("/banner-carousel/banners.json", (request) => {
+      const route = request.queryParams.route;
+      this.requests.push(route);
+      homeRequests += 1;
+      if (homeRequests === 1) {
+        return response(500, {});
+      }
+      return new Promise((resolve) => {
+        resolveRetry = () =>
+          resolve(
+            response({
+              banners: [
+                {
+                  id: 5,
+                  title: "Recovered home banner",
+                  alt_text: "",
+                  blank_image: true,
+                  page_scope: "home",
+                },
+              ],
+            })
+          );
+      });
+    });
+
+    try {
+      await render(<template><BannerCarousel /></template>);
+      await settled();
+
+      assert.dom(".dbc-banner-carousel").doesNotExist();
+      assert.deepEqual(this.requests, ["home"]);
+
+      clock.tick(RETRY_DELAY - 1);
+      await Promise.resolve();
+      assert.strictEqual(
+        typeof resolveRetry,
+        "undefined",
+        "a failed initial load is not retried before RETRY_DELAY"
+      );
+
+      clock.tick(1);
+      await Promise.resolve();
+
+      assert.strictEqual(
+        typeof resolveRetry,
+        "function",
+        "the quick retry started after RETRY_DELAY"
+      );
+      assert
+        .dom(".dbc-banner-carousel")
+        .doesNotExist("old data stays hidden while retrying");
+
+      resolveRetry();
+      await settled();
+      assert.dom(".dbc-banner-carousel__title").hasText("Recovered home banner");
+    } finally {
+      resolveRetry?.();
+      await clearRender();
+      clock.restore();
+    }
   });
 
   test("keeps a failed route hidden while its background retry is pending", async function (assert) {
@@ -509,7 +616,53 @@ module("Integration | Component | BannerCarousel", function (hooks) {
       .hasClass("dbc-easing-gentle");
   });
 
-  test("keeps hover and focus pauses independent", async function (assert) {
+  test("autoplays with the configured interval from site settings", async function (assert) {
+    this.siteSettings.discourse_banner_carousel_autoplay_interval = 2;
+    const clock = sinon.useFakeTimers({
+      shouldClearNativeTimers: true,
+      toFake: ["setInterval", "clearInterval"],
+    });
+
+    try {
+      await render(<template><BannerCarousel /></template>);
+
+      clock.tick(1999);
+      await settled();
+      assert.dom(".dbc-banner-carousel__title").hasText("Home one");
+
+      clock.tick(1);
+      await settled();
+      assert.dom(".dbc-banner-carousel__title").hasText("Home two");
+    } finally {
+      await clearRender();
+      clock.restore();
+    }
+  });
+
+  test("falls back to the default interval for invalid autoplay settings", async function (assert) {
+    this.siteSettings.discourse_banner_carousel_autoplay_interval = 0;
+    const clock = sinon.useFakeTimers({
+      shouldClearNativeTimers: true,
+      toFake: ["setInterval", "clearInterval"],
+    });
+
+    try {
+      await render(<template><BannerCarousel /></template>);
+
+      clock.tick(AUTOPLAY_DELAY - 1);
+      await settled();
+      assert.dom(".dbc-banner-carousel__title").hasText("Home one");
+
+      clock.tick(1);
+      await settled();
+      assert.dom(".dbc-banner-carousel__title").hasText("Home two");
+    } finally {
+      await clearRender();
+      clock.restore();
+    }
+  });
+
+  test("autoplay continues through hovering, focusing, and clicking", async function (assert) {
     const clock = sinon.useFakeTimers({
       shouldClearNativeTimers: true,
       toFake: ["setInterval", "clearInterval"],
@@ -522,21 +675,35 @@ module("Integration | Component | BannerCarousel", function (hooks) {
       await settled();
       assert.dom(".dbc-banner-carousel__title").hasText("Home two");
 
+      // Hovering the carousel must neither pause nor clear the progress.
       await triggerEvent(".dbc-banner-carousel", "mouseenter");
       clock.tick(AUTOPLAY_DELAY);
       await settled();
-      assert.dom(".dbc-banner-carousel__title").hasText("Home two");
+      assert
+        .dom(".dbc-banner-carousel__title")
+        .hasText("Home one", "hovering does not stop autoplay");
 
-      await focus(".dbc-banner-carousel");
-      await triggerEvent(".dbc-banner-carousel", "mouseleave");
-      clock.tick(AUTOPLAY_DELAY);
-      await settled();
+      // Clicking a dot leaves focus inside the carousel; autoplay must keep
+      // running anyway (the old behavior silently disabled it).
+      await click(".dbc-banner-carousel__dot:nth-child(2)");
       assert.dom(".dbc-banner-carousel__title").hasText("Home two");
-
-      await blur(".dbc-banner-carousel");
+      assert
+        .dom(".dbc-banner-carousel")
+        .hasClass(
+          "dbc-is-autoplaying",
+          "a dot click does not disable autoplay"
+        );
       clock.tick(AUTOPLAY_DELAY);
       await settled();
       assert.dom(".dbc-banner-carousel__title").hasText("Home one");
+
+      // Keyboard focus on the region behaves the same.
+      await focus(".dbc-banner-carousel");
+      clock.tick(AUTOPLAY_DELAY);
+      await settled();
+      assert
+        .dom(".dbc-banner-carousel__title")
+        .hasText("Home two", "focusing does not stop autoplay");
     } finally {
       await clearRender();
       clock.restore();
@@ -653,5 +820,312 @@ module("Integration | Component | BannerCarousel", function (hooks) {
     await render(<template><BannerCarousel /></template>);
 
     assert.dom(".dbc-banner-carousel").doesNotExist();
+  });
+
+  test("applies fade mode with a stationary previous banner", async function (assert) {
+    this.siteSettings.discourse_banner_carousel_animation_mode = "fade";
+
+    await render(<template><BannerCarousel /></template>);
+    await waitFor(".dbc-banner-carousel");
+    await click(".dbc-banner-carousel__arrow:last-child");
+
+    assert
+      .dom(".dbc-banner-carousel__viewport")
+      .hasClass("dbc-animation-fade");
+    assert.strictEqual(
+      getComputedStyle(find(".dbc-banner-carousel__layer.--incoming"))
+        .animationName,
+      "dbc-banner-fade-in"
+    );
+    assert.strictEqual(
+      getComputedStyle(find(".dbc-banner-carousel__layer.--outgoing"))
+        .animationName,
+      "none",
+      "fade mode keeps the outgoing banner stationary"
+    );
+  });
+
+  test("none mode switches instantly without transition classes", async function (assert) {
+    this.siteSettings.discourse_banner_carousel_animation_mode = "none";
+
+    await render(<template><BannerCarousel /></template>);
+    await waitFor(".dbc-banner-carousel");
+    await click(".dbc-banner-carousel__arrow:last-child");
+
+    assert.dom(".dbc-banner-carousel__title").hasText("Home two");
+    assert
+      .dom(".dbc-banner-carousel__viewport")
+      .doesNotHaveClass("dbc-is-forward")
+      .doesNotHaveClass("dbc-transition-odd");
+    assert.dom(".dbc-banner-carousel__layer").exists({ count: 1 });
+  });
+
+  test("exposes the configured animation duration as a CSS variable", async function (assert) {
+    this.siteSettings.discourse_banner_carousel_animation_duration = 700;
+
+    await render(<template><BannerCarousel /></template>);
+    await waitFor(".dbc-banner-carousel");
+
+    assert.strictEqual(
+      getComputedStyle(find(".dbc-banner-carousel__viewport"))
+        .getPropertyValue("--dbc-animation-duration")
+        .trim(),
+      "700ms"
+    );
+  });
+
+  test("clamps out-of-range and invalid animation durations", async function (assert) {
+    this.siteSettings.discourse_banner_carousel_animation_duration =
+      MIN_ANIMATION_DURATION - 50;
+
+    await render(<template><BannerCarousel /></template>);
+    await waitFor(".dbc-banner-carousel");
+    assert.strictEqual(
+      getComputedStyle(find(".dbc-banner-carousel__viewport"))
+        .getPropertyValue("--dbc-animation-duration")
+        .trim(),
+      `${MIN_ANIMATION_DURATION}ms`
+    );
+
+    await clearRender();
+    this.siteSettings.discourse_banner_carousel_animation_duration =
+      MAX_ANIMATION_DURATION + 5000;
+    await render(<template><BannerCarousel /></template>);
+    assert.strictEqual(
+      getComputedStyle(find(".dbc-banner-carousel__viewport"))
+        .getPropertyValue("--dbc-animation-duration")
+        .trim(),
+      `${MAX_ANIMATION_DURATION}ms`
+    );
+  });
+
+  test("applies copy style, position, and Ken Burns classes with safe fallbacks", async function (assert) {
+    this.siteSettings.discourse_banner_carousel_copy_style = "scrim";
+    this.siteSettings.discourse_banner_carousel_copy_position = "center";
+    this.siteSettings.discourse_banner_carousel_ken_burns = true;
+
+    await render(<template><BannerCarousel /></template>);
+    await waitFor(".dbc-banner-carousel");
+
+    assert
+      .dom(".dbc-banner-carousel__viewport")
+      .hasClass("dbc-copy-scrim")
+      .hasClass("dbc-pos-center")
+      .hasClass("dbc-ken-burns");
+
+    await clearRender();
+    this.siteSettings.discourse_banner_carousel_copy_style = "bogus";
+    this.siteSettings.discourse_banner_carousel_copy_position = "bogus";
+    this.siteSettings.discourse_banner_carousel_ken_burns = false;
+    await render(<template><BannerCarousel /></template>);
+    assert
+      .dom(".dbc-banner-carousel__viewport")
+      .hasClass("dbc-copy-bar")
+      .hasClass("dbc-pos-bottom_left")
+      .doesNotHaveClass("dbc-ken-burns");
+  });
+
+  test("shows autoplay progress only while autoplay runs", async function (assert) {
+    await render(<template><BannerCarousel /></template>);
+    await waitFor(".dbc-banner-carousel");
+
+    assert
+      .dom(".dbc-banner-carousel")
+      .hasClass("dbc-is-autoplaying");
+    assert.dom(".dbc-banner-carousel__dot-fill").exists({ count: 2 });
+
+    await click(".dbc-banner-carousel__autoplay");
+    assert
+      .dom(".dbc-banner-carousel")
+      .doesNotHaveClass("dbc-is-autoplaying");
+
+    await click(".dbc-banner-carousel__autoplay");
+    assert.dom(".dbc-banner-carousel").hasClass("dbc-is-autoplaying");
+  });
+
+  test("remembers an explicit pause across re-renders", async function (assert) {
+    await render(<template><BannerCarousel /></template>);
+    await waitFor(".dbc-banner-carousel");
+
+    await click(".dbc-banner-carousel__autoplay");
+    assert.strictEqual(
+      window.localStorage.getItem(PAUSE_STORAGE_KEY),
+      "1",
+      "the pause preference is written to local storage"
+    );
+
+    await clearRender();
+    await render(<template><BannerCarousel /></template>);
+    await waitFor(".dbc-banner-carousel");
+
+    assert
+      .dom(".dbc-banner-carousel__autoplay .d-icon-play")
+      .exists("the pause preference survives a full re-render");
+
+    await click(".dbc-banner-carousel__autoplay");
+    assert.strictEqual(
+      window.localStorage.getItem(PAUSE_STORAGE_KEY),
+      null,
+      "resuming clears the stored preference"
+    );
+  });
+
+  test("pauses timers while hidden and refreshes when visible again", async function (assert) {
+    const clock = sinon.useFakeTimers({
+      shouldClearNativeTimers: true,
+      toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout"],
+    });
+    const originalHidden = Object.getOwnPropertyDescriptor(
+      document,
+      "hidden"
+    );
+    const setHidden = (value) =>
+      Object.defineProperty(document, "hidden", {
+        configurable: true,
+        get: () => value,
+      });
+
+    try {
+      await render(<template><BannerCarousel /></template>);
+      await waitFor(".dbc-banner-carousel");
+      const requestsAfterLoad = this.requests.length;
+
+      setHidden(true);
+      document.dispatchEvent(new Event("visibilitychange"));
+      clock.tick(AUTOPLAY_DELAY * 2);
+      await settled();
+      assert
+        .dom(".dbc-banner-carousel__title")
+        .hasText("Home one", "a hidden tab does not advance the carousel");
+
+      setHidden(false);
+      document.dispatchEvent(new Event("visibilitychange"));
+      await settled();
+
+      assert.strictEqual(
+        this.requests.length,
+        requestsAfterLoad + 1,
+        "becoming visible triggers one background refresh"
+      );
+      assert
+        .dom(".dbc-banner-carousel")
+        .hasClass("dbc-is-autoplaying", "autoplay resumes when visible");
+    } finally {
+      if (originalHidden) {
+        Object.defineProperty(document, "hidden", originalHidden);
+      } else {
+        delete document.hidden;
+      }
+      await clearRender();
+      clock.restore();
+    }
+  });
+
+  test("a horizontal touch swipe commits to the next banner", async function (assert) {
+    await render(<template><BannerCarousel /></template>);
+    await waitFor(".dbc-banner-carousel");
+    const viewport = find(".dbc-banner-carousel__viewport");
+
+    await triggerEvent(viewport, "pointerdown", {
+      pointerId: 7,
+      pointerType: "touch",
+      clientX: 220,
+      clientY: 80,
+    });
+    await triggerEvent(viewport, "pointermove", {
+      pointerId: 7,
+      pointerType: "touch",
+      clientX: 140,
+      clientY: 84,
+    });
+
+    assert
+      .dom(viewport)
+      .hasClass("dbc-is-dragging", "an active drag marks the viewport");
+    assert
+      .dom(".dbc-banner-carousel__layer.--under")
+      .exists("the swipe target waits underneath the dragged banner");
+    assert
+      .dom(".dbc-banner-carousel__layer.--under .dbc-banner-carousel__title")
+      .hasText("Home two");
+
+    await triggerEvent(viewport, "pointerup", {
+      pointerId: 7,
+      pointerType: "touch",
+      clientX: 130,
+      clientY: 85,
+    });
+
+    assert.dom(".dbc-banner-carousel__title").hasText("Home two");
+    await waitUntil(() => !find(".dbc-banner-carousel__layer.--under"));
+    assert
+      .dom(viewport)
+      .doesNotHaveClass("dbc-is-dragging")
+      .doesNotHaveClass("dbc-is-settling");
+  });
+
+  test("a short or vertical swipe springs back without changing slides", async function (assert) {
+    await render(<template><BannerCarousel /></template>);
+    await waitFor(".dbc-banner-carousel");
+    const viewport = find(".dbc-banner-carousel__viewport");
+
+    await triggerEvent(viewport, "pointerdown", {
+      pointerId: 3,
+      pointerType: "touch",
+      clientX: 200,
+      clientY: 80,
+    });
+    await triggerEvent(viewport, "pointermove", {
+      pointerId: 3,
+      pointerType: "touch",
+      clientX: 185,
+      clientY: 82,
+    });
+
+    assert
+      .dom(viewport)
+      .doesNotHaveClass(
+        "dbc-is-dragging",
+        "a movement below the activation distance never starts a drag"
+      );
+    assert.dom(".dbc-banner-carousel__layer.--under").doesNotExist();
+
+    await triggerEvent(viewport, "pointerup", {
+      pointerId: 3,
+      pointerType: "touch",
+      clientX: 184,
+      clientY: 83,
+    });
+    assert.dom(".dbc-banner-carousel__title").hasText("Home one");
+
+    await triggerEvent(viewport, "pointerdown", {
+      pointerId: 4,
+      pointerType: "touch",
+      clientX: 200,
+      clientY: 80,
+    });
+    await triggerEvent(viewport, "pointermove", {
+      pointerId: 4,
+      pointerType: "touch",
+      clientX: 205,
+      clientY: 160,
+    });
+    assert
+      .dom(viewport)
+      .doesNotHaveClass(
+        "dbc-is-dragging",
+        "vertical intent keeps scrolling for the page, not the carousel"
+      );
+
+    await triggerEvent(viewport, "pointercancel", {
+      pointerId: 4,
+      pointerType: "touch",
+      clientX: 205,
+      clientY: 170,
+    });
+    assert
+      .dom(".dbc-banner-carousel__layer.--under")
+      .doesNotExist("canceling drops any pending gesture state");
+    assert.dom(".dbc-banner-carousel__title").hasText("Home one");
   });
 });
