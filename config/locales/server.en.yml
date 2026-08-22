@@ -21,4 +21,6 @@ en:
       upload_not_found: "does not reference an existing upload"
       secure_upload_not_allowed: "must reference a public upload"
       upload_must_be_image: "must reference an image upload"
+      invalid_theme_ids: "references a theme that does not exist"
+      too_many_themes: "is limited to %{count} themes"
       invalid_datetime: "%{attribute} must be a valid ISO 8601 date and time"

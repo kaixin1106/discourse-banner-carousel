@@ -109,14 +109,24 @@ html.desktop-view body.has-sidebar-page .dbc-banner-carousel {
 .dbc-banner-carousel__viewport.dbc-is-dragging {
   user-select: none;
 
-  .dbc-banner-carousel__layer.--incoming {
+  .dbc-banner-carousel__layer.--incoming,
+  .dbc-banner-carousel__layer.--under {
     will-change: transform;
   }
 }
 
-.dbc-banner-carousel__viewport.dbc-is-settling
-  .dbc-banner-carousel__layer.--incoming {
-  transition: transform 200ms cubic-bezier(0.22, 0.61, 0.36, 1);
+// Release settle: both travelling layers glide to their resting position over
+// a per-gesture duration (--dbc-drag-settle-duration, set inline by the
+// component and proportional to the distance still ahead) using the
+// site-wide easing curve. This transition is what turns the lift of a finger
+// into visible motion instead of a hard cut.
+.dbc-banner-carousel__viewport.dbc-is-settling {
+  .dbc-banner-carousel__layer.--incoming,
+  .dbc-banner-carousel__layer.--under {
+    transition: transform var(--dbc-drag-settle-duration, 220ms)
+      var(--dbc-animation-easing);
+    will-change: transform;
+  }
 }
 
 // Depth cue: while a banner travels horizontally it casts a soft directional
@@ -892,7 +902,8 @@ html.desktop-view body.has-sidebar-page .dbc-banner-carousel {
     animation: none !important;
   }
 
-  .dbc-banner-carousel__layer.--incoming {
+  .dbc-banner-carousel__layer.--incoming,
+  .dbc-banner-carousel__layer.--under {
     transition: none;
   }
 

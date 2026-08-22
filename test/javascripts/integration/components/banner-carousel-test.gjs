@@ -63,8 +63,14 @@ const TOPIC_BANNER = {
 };
 
 // The carousel always works on the full active list and scopes locally, so
-// the endpoint mock serves every scope at once.
+// the endpoint mock serves every scope at once. Individual tests may swap in
+// a different payload (e.g. theme-scoped fixtures) for their assertions.
 const FULL_BANNERS = [...HOME_BANNERS, DISCOVERY_BANNER, TOPIC_BANNER];
+
+// Tests that need a different payload (e.g. theme-scoped fixtures) set this
+// instead of registering a competing handler: pretender keeps the FIRST
+// matching registration, so a later per-test get() would never be used.
+let themeScopedBanners = null;
 
 class RouterStub extends Service.extend(Evented) {
   @tracked currentRouteName = "discovery.latest";
@@ -130,7 +136,7 @@ module("Integration | Component | BannerCarousel", function (hooks) {
 
     pretender.get("/banner-carousel/banners.json", (request) => {
       this.requests.push(request.queryParams.preload ?? "");
-      return response({ banners: FULL_BANNERS });
+      return response({ banners: themeScopedBanners ?? FULL_BANNERS });
     });
   });
 
@@ -1047,10 +1053,12 @@ module("Integration | Component | BannerCarousel", function (hooks) {
     await waitFor(".dbc-banner-carousel");
     const viewport = find(".dbc-banner-carousel__viewport");
 
+    // The travel spans well past the relative commit threshold on any
+    // viewport width, so the release commits by distance alone.
     await triggerEvent(viewport, "pointerdown", {
       pointerId: 7,
       pointerType: "touch",
-      clientX: 220,
+      clientX: 900,
       clientY: 80,
     });
     await triggerEvent(viewport, "pointermove", {
@@ -1077,12 +1085,20 @@ module("Integration | Component | BannerCarousel", function (hooks) {
       clientY: 85,
     });
 
-    assert.dom(".dbc-banner-carousel__title").hasText("Home two");
-    await waitUntil(() => !find(".dbc-banner-carousel__layer.--under"));
+    // The release eases both travelling layers into place; the committed
+    // banner takes over only once that settle motion has finished.
     assert
       .dom(viewport)
       .doesNotHaveClass("dbc-is-dragging")
-      .doesNotHaveClass("dbc-is-settling");
+      .hasClass("dbc-is-settling", "the release animates towards the target");
+    assert
+      .dom(".dbc-banner-carousel__layer.--under")
+      .exists("the target keeps travelling until the settle lands");
+    await waitUntil(() => !find(".dbc-banner-carousel__layer.--under"), {
+      timeout: 2000,
+    });
+    assert.dom(viewport).doesNotHaveClass("dbc-is-settling");
+    assert.dom(".dbc-banner-carousel__title").hasText("Home two");
   });
 
   test("a short or vertical swipe springs back without changing slides", async function (assert) {
@@ -1096,10 +1112,11 @@ module("Integration | Component | BannerCarousel", function (hooks) {
       clientX: 200,
       clientY: 80,
     });
+    // 5px of travel keeps this strictly below the 10px activation distance.
     await triggerEvent(viewport, "pointermove", {
       pointerId: 3,
       pointerType: "touch",
-      clientX: 185,
+      clientX: 195,
       clientY: 82,
     });
 
@@ -1114,7 +1131,7 @@ module("Integration | Component | BannerCarousel", function (hooks) {
     await triggerEvent(viewport, "pointerup", {
       pointerId: 3,
       pointerType: "touch",
-      clientX: 184,
+      clientX: 194,
       clientY: 83,
     });
     assert.dom(".dbc-banner-carousel__title").hasText("Home one");
@@ -1148,6 +1165,50 @@ module("Integration | Component | BannerCarousel", function (hooks) {
       .dom(".dbc-banner-carousel__layer.--under")
       .doesNotExist("canceling drops any pending gesture state");
     assert.dom(".dbc-banner-carousel__title").hasText("Home one");
+
+    // A real but short horizontal drag activates, then springs back with the
+    // settle animation instead of snapping or changing slides.
+    await triggerEvent(viewport, "pointerdown", {
+      pointerId: 5,
+      pointerType: "touch",
+      clientX: 200,
+      clientY: 80,
+    });
+    await triggerEvent(viewport, "pointermove", {
+      pointerId: 5,
+      pointerType: "touch",
+      clientX: 160,
+      clientY: 84,
+    });
+    assert
+      .dom(viewport)
+      .hasClass("dbc-is-dragging", "a real short drag activates");
+    assert
+      .dom(".dbc-banner-carousel__layer.--under")
+      .exists("the neighbour waits parked beside the dragged banner");
+
+    // Let the velocity window drain so the release reads as a slow, short
+    // drag rather than a flick.
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    await triggerEvent(viewport, "pointerup", {
+      pointerId: 5,
+      pointerType: "touch",
+      clientX: 160,
+      clientY: 85,
+    });
+    assert
+      .dom(viewport)
+      .hasClass(
+        "dbc-is-settling",
+        "the rejected drag springs back animated"
+      );
+    await waitUntil(() => !viewport.classList.contains("dbc-is-settling"), {
+      timeout: 2000,
+    });
+    assert.dom(".dbc-banner-carousel__title").hasText("Home one");
+    assert
+      .dom(".dbc-banner-carousel__layer.--under")
+      .doesNotExist("the parked neighbour is dropped after the spring back");
   });
 
   test("applies zoom mode with a stationary previous banner", async function (assert) {
@@ -1300,5 +1361,85 @@ module("Integration | Component | BannerCarousel", function (hooks) {
     assert
       .dom(".dbc-banner-carousel")
       .hasClass("dbc-controls-overlay", "bogus values fall back to overlay");
+  });
+
+  test("scopes banners to the active interface theme", async function (assert) {
+    const setThemeMeta = (content) => {
+      document
+        .querySelectorAll("meta[name='discourse_theme_id']")
+        .forEach((element) => element.remove());
+      if (content === null) {
+        return;
+      }
+      const meta = document.createElement("meta");
+      meta.name = "discourse_theme_id";
+      meta.content = content;
+      document.head.appendChild(meta);
+    };
+
+    themeScopedBanners = [
+      ...FULL_BANNERS,
+      {
+        id: 8,
+        title: "Theme fifteen banner",
+        alt_text: "",
+        blank_image: true,
+        page_scope: "home",
+        theme_ids: [15],
+      },
+      {
+        id: 9,
+        title: "Theme nine banner",
+        alt_text: "",
+        blank_image: true,
+        page_scope: "home",
+        theme_ids: ["9"],
+      },
+    ];
+
+    try {
+      // The stubbed route (discovery.latest) shows both home- and
+      // discovery-scoped banners, so the unrestricted baseline is three
+      // slides. Active theme 15 adds the theme-15 banner while the theme-9
+      // banner stays hidden. "End" jumps to the last visible slide, proving
+      // which restricted banner made the cut.
+      setThemeMeta("15");
+      await render(<template><BannerCarousel /></template>);
+      await waitFor(".dbc-banner-carousel");
+
+      assert.dom(".dbc-banner-carousel__dot").exists({ count: 4 });
+      await triggerKeyEvent(".dbc-banner-carousel", "keydown", "End");
+      assert.dom(".dbc-banner-carousel__title").hasText("Theme fifteen banner");
+
+      await clearRender();
+
+      // A different active theme swaps the deck without any extra request
+      // semantics beyond the fresh boot; the theme-15 banner disappears.
+      setThemeMeta("9");
+      await render(<template><BannerCarousel /></template>);
+      await waitFor(".dbc-banner-carousel");
+
+      assert.dom(".dbc-banner-carousel__dot").exists({ count: 4 });
+      await triggerKeyEvent(".dbc-banner-carousel", "keydown", "End");
+      assert.dom(".dbc-banner-carousel__title").hasText("Theme nine banner");
+
+      await clearRender();
+
+      // Without a resolvable theme, restricted banners never render while
+      // unrestricted ones still do.
+      setThemeMeta(null);
+      await render(<template><BannerCarousel /></template>);
+      await waitFor(".dbc-banner-carousel");
+
+      assert.dom(".dbc-banner-carousel__dot").exists({ count: 3 });
+      await triggerKeyEvent(".dbc-banner-carousel", "keydown", "End");
+      assert.dom(".dbc-banner-carousel__title").hasText("Discovery banner");
+    } finally {
+      themeScopedBanners = null;
+      document
+        .querySelectorAll("meta[name='discourse_theme_id']")
+        .forEach((element) => element.remove());
+      await clearRender();
+    }
   });
 });

@@ -90,11 +90,11 @@ The direct administration URL is:
 ## Usage
 
 Each banner has an optional title, optional subtitle and target URL, desktop and
-mobile images, alternative text, page range, enabled state, order, and optional
-publish/unpublish times. A regular banner requires a desktop image, so the
-simplest valid banner is one image with no title or subtitle. Uploads take
-precedence over their corresponding URL fields; deleting an upload restores the
-saved URL fallback.
+mobile images, alternative text, page range, theme selection, enabled state,
+order, and optional publish/unpublish times. A regular banner requires a desktop
+image, so the simplest valid banner is one image with no title or subtitle.
+Uploads take precedence over their corresponding URL fields; deleting an upload
+restores the saved URL fallback.
 
 Page ranges are `All pages`, `Home page`, `Topic list pages` (such as Latest
 and Top), `Category pages`, and `Individual topic pages` (`/t/...`). An enabled
@@ -102,6 +102,15 @@ banner becomes visible when its start time is reached and stops being visible
 at its end time. Empty start or end values make that side of the schedule
 open-ended. Times entered in the browser are saved as UTC and displayed again
 in the administrator's local time.
+
+The **Themes** picker restricts a banner to one or more interface themes. It is
+a multi-select: pick any combination of themes and remove entries again from
+the header chips. Leaving it empty keeps the classic behavior — the banner shows
+under every theme. When themes are selected, visitors only see the banner while
+that theme is their active interface theme (the default theme for anonymous
+visitors, or the theme chosen in their preferences). The active theme is read
+from core's `discourse_theme_id` meta tag on each page load, so switching a
+user's theme takes effect immediately without any extra banner request.
 
 Enable `Use blank image placeholder` to create a text-only banner without an
 image. When no banner is active for the current route, the plugin renders no
@@ -186,10 +195,15 @@ replaced by a short rounded line that fills up as the autoplay progress and
 resets on every slide change. Autoplay keeps running while visitors hover,
 focus, or click anywhere in the carousel — only the pause button (remembered
 across page loads on the same device) stops it. Visitors can swipe
-horizontally on touch devices to change banners, and the carousel pauses both
-rotation and background polling while the tab is hidden. Animation, autoplay
-progress, and the Ken Burns effect are disabled when the user prefers reduced
-motion.
+horizontally on touch devices to change banners: the current banner and its
+neighbour travel together under the finger like a film strip, a quick flick
+commits even when the travel distance is short, and lifting the finger eases
+both banners to their resting position (proportional to the remaining
+distance, using the configured easing curve) before the slide swap lands —
+no snapping or hard cuts. A drag also suppresses the tap that would otherwise
+open the banner link underneath the finger. The carousel pauses both rotation
+and background polling while the tab is hidden. Animation, autoplay progress,
+and the Ken Burns effect are disabled when the user prefers reduced motion.
 
 ## Upgrade
 
@@ -254,7 +268,12 @@ The frontend sends one of `home`, `discovery`, `category`, `topic`, or `all`.
 The endpoint also understands corresponding Discourse route names. Category
 scope is public page targeting, not a category authorization boundary; banners
 must not contain private category information. Requests without a route return
-only banners configured for all pages.
+only banners configured for all pages and all themes.
+
+Every serialized banner carries a `theme_ids` array; an empty list means every
+theme, a non-empty list is resolved against the active interface theme on the
+client (the same way route scoping works), so the server-side payload stays
+shareable between visitors using different themes.
 
 `GET /banner-carousel/banners.json?preload=1` returns the full active list for
 every scope; this is what the boot preload and the carousel itself consume, so

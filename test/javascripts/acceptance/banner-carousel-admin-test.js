@@ -1,9 +1,19 @@
-import { click, currentURL, fillIn, select, visit } from "@ember/test-helpers";
+import {
+  click,
+  currentURL,
+  fillIn,
+  select,
+  settled,
+  visit,
+  waitFor,
+} from "@ember/test-helpers";
 import { test } from "qunit";
 import { acceptance } from "discourse/tests/helpers/qunit-helpers";
+import selectKit from "discourse/tests/helpers/select-kit-helper";
 import { i18n } from "discourse-i18n";
 
 const ADMIN_ROOT = "/admin/plugins/discourse-banner-carousel";
+const THEME_PICKER = ".dbc-admin-banner-form__themes";
 
 function makeBanner(overrides = {}) {
   return {
@@ -15,6 +25,7 @@ function makeBanner(overrides = {}) {
     target_url: "/latest",
     alt_text: "Homepage launch",
     page_scope: "home",
+    theme_ids: [],
     blank_image: false,
     enabled: true,
     position: 0,
@@ -86,6 +97,17 @@ acceptance("Admin - Banner carousel", function (needs) {
       helper.response({ banners: banners.map((banner) => ({ ...banner })) })
     );
 
+    server.get("/admin/themes.json", () =>
+      helper.response({
+        themes: [
+          { id: 5, name: "Awesome", component: false },
+          { id: 9, name: "Horizon", component: false },
+          { id: 12, name: "Header links", component: true },
+        ],
+        extras: { color_schemes: [], locale: "en" },
+      })
+    );
+
     server.get(`${ADMIN_ROOT}/banners/:id`, (request) => {
       const banner = banners.find(
         (item) => item.id === Number.parseInt(request.params.id, 10)
@@ -97,6 +119,9 @@ acceptance("Admin - Banner carousel", function (needs) {
       createRequest = helper.parsePostData(request.requestBody);
       const created = makeBanner({
         ...createRequest,
+        // parsePostData keeps array params under their bracketed form; the
+        // real API casts and returns integers.
+        theme_ids: (createRequest["theme_ids[]"] || []).map(Number),
         id: 3,
         enabled: createRequest.enabled !== "false",
         blank_image: createRequest.blank_image === "true",
@@ -191,6 +216,20 @@ acceptance("Admin - Banner carousel", function (needs) {
     await fillIn("#dbc-banner-image-url", "/uploads/default/release-notes.png");
     await fillIn("#dbc-banner-target-url", "/t/release-notes/42");
     await select("#dbc-banner-page-scope", "topic");
+    // The theme options load asynchronously; make sure the picker is mounted
+    // before driving it so interactions never race the initial render.
+    await waitFor(`${THEME_PICKER} .select-kit-header`, { timeout: 2000 });
+    await settled();
+    const themes = selectKit(THEME_PICKER);
+    await themes.expand();
+    assert.strictEqual(
+      themes.rows().length,
+      2,
+      "theme components are not offered"
+    );
+    await themes.selectRowByValue(9);
+    await settled();
+    await themes.collapse();
     await fillIn("#dbc-banner-starts-at", "2026-08-21T09:30");
     await fillIn("#dbc-banner-ends-at", "2026-08-22T18:45");
     await fillIn("#dbc-banner-position", "2");
@@ -203,6 +242,8 @@ acceptance("Admin - Banner carousel", function (needs) {
     );
     assert.strictEqual(createRequest.target_url, "/t/release-notes/42");
     assert.strictEqual(createRequest.page_scope, "topic");
+    // parsePostData keeps array params under their bracketed form.
+    assert.deepEqual(createRequest["theme_ids[]"], ["9"]);
     assert.strictEqual(
       createRequest.starts_at,
       new Date("2026-08-21T09:30").toISOString()
@@ -215,6 +256,7 @@ acceptance("Admin - Banner carousel", function (needs) {
     assert.strictEqual(currentURL(), `${ADMIN_ROOT}/banners/3/edit`);
     assert.dom("#dbc-banner-title").hasValue("Release notes");
     assert.dom("#dbc-banner-page-scope").hasValue("topic");
+    assert.dom(`${THEME_PICKER} .formatted-selection`).hasText("Horizon");
     assert.dom("#dbc-banner-starts-at").hasValue("2026-08-21T09:30");
     assert.dom("#dbc-banner-ends-at").hasValue("2026-08-22T18:45");
 

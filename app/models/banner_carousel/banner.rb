@@ -11,6 +11,9 @@ module BannerCarousel
     IMAGE_URL_ATTRIBUTES = %i[image_url mobile_image_url].freeze
     MAX_SUBTITLE_LENGTH = 2_000
     MAX_POSITION = 2_147_483_647
+    # An empty theme_ids list means "every theme"; a non-empty list restricts
+    # the banner to the listed interface themes.
+    MAX_THEME_IDS = 100
 
     belongs_to :upload, class_name: "::Upload", optional: true
     belongs_to :mobile_upload, class_name: "::Upload", optional: true
@@ -29,6 +32,7 @@ module BannerCarousel
               }
     validate :image_or_placeholder
     validate :page_scope_is_supported
+    validate :theme_ids_are_supported
     validate :valid_schedule
     validate :safe_urls
     validate :configured_upload_urls_are_publishable
@@ -169,6 +173,20 @@ module BannerCarousel
       referenced_uploads(upload_cache).none?(&:secure?)
     end
 
+    # Sanitizes on assignment so the integer[] attribute always receives clean
+    # integers: ActiveRecord would otherwise coerce junk silently ("abc" -> 0)
+    # or drop a comma-joined string entirely before any callback runs. Must
+    # stay public — attribute assignment dispatches through public_send.
+    def theme_ids=(value)
+      raw = value.is_a?(String) ? value.split(",") : value
+      cleaned =
+        Array(raw)
+          .filter_map { |entry| Integer(entry, exception: false) }
+          .uniq
+          .sort
+      super(cleaned)
+    end
+
     private
 
     def detach_upload_record(upload)
@@ -219,6 +237,31 @@ module BannerCarousel
         :page_scope,
         :invalid_page_scope,
         message: I18n.t("discourse_banner_carousel.errors.invalid_page_scope"),
+      )
+    end
+
+    # Existence is only checked while the list itself changes so a theme that
+    # is deleted later never invalidates edits to unrelated banner attributes.
+    def theme_ids_are_supported
+      return if theme_ids.blank?
+      return unless theme_ids_changed?
+
+      if theme_ids.length > MAX_THEME_IDS
+        errors.add(
+          :theme_ids,
+          :too_many_themes,
+          message: I18n.t("discourse_banner_carousel.errors.too_many_themes", count: MAX_THEME_IDS),
+        )
+        return
+      end
+
+      missing = theme_ids.reject { |id| Theme.exists?(id: id) }
+      return if missing.empty?
+
+      errors.add(
+        :theme_ids,
+        :invalid_theme_ids,
+        message: I18n.t("discourse_banner_carousel.errors.invalid_theme_ids"),
       )
     end
 

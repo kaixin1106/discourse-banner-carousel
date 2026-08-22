@@ -1,4 +1,5 @@
 import { ajax } from "discourse/lib/ajax";
+import { matchesThemeScope } from "discourse/plugins/discourse-banner-carousel/discourse/lib/banner-theme-scope";
 
 // Only images that can actually be shown are warmed during boot: scoped to
 // the entry route (guessed from the URL, refined later by the carousel) and
@@ -111,13 +112,16 @@ export function warmImageUrl(url, { priority } = {}) {
   return preloadImage(url, { priority });
 }
 
-// Mirrors the carousel's matchesRoute() so the warm-up only downloads images
-// that can appear on the entry page.
+// Mirrors the carousel's matchesRoute() plus its theme scoping so the warm-up
+// only downloads images that can appear on the entry page.
 export function visibleImageUrls(banners, routeScope, mobileViewport) {
   const urls = [];
   const seen = new Set();
   for (const banner of banners) {
     if (!banner || banner.blank_image) {
+      continue;
+    }
+    if (!matchesThemeScope(banner)) {
       continue;
     }
     const scope = banner.page_scope;

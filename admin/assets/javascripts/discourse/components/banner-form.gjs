@@ -1,14 +1,16 @@
 import Component from "@glimmer/component";
 import { tracked } from "@glimmer/tracking";
-import { fn } from "@ember/helper";
+import { fn, hash } from "@ember/helper";
 import { on } from "@ember/modifier";
 import { action } from "@ember/object";
+import { ajax } from "discourse/lib/ajax";
 import UppyImageUploader from "discourse/components/uppy-image-uploader";
 import DButton from "discourse/ui-kit/d-button";
 import DSelect from "discourse/ui-kit/d-select";
 import DTextField from "discourse/ui-kit/d-text-field";
 import DTextarea from "discourse/ui-kit/d-textarea";
 import DToggleSwitch from "discourse/ui-kit/d-toggle-switch";
+import MultiSelect from "discourse/select-kit/components/multi-select";
 import { i18n } from "discourse-i18n";
 
 const SCOPE_OPTIONS = [
@@ -41,6 +43,10 @@ function toDatetimeLocal(value) {
 
 export default class BannerForm extends Component {
   @tracked values = {};
+  // Selectable interface themes, loaded once per form. Components are not
+  // offered because visitors never browse "under" a component; the resolved
+  // interface theme is always a top-level theme.
+  @tracked themeOptions = [];
 
   constructor(owner, args) {
     super(owner, args);
@@ -49,11 +55,42 @@ export default class BannerForm extends Component {
       starts_at: toDatetimeLocal(args.banner?.starts_at),
       ends_at: toDatetimeLocal(args.banner?.ends_at),
     };
+    this.loadThemeOptions();
+  }
+
+  async loadThemeOptions() {
+    let themes;
+    try {
+      const response = await ajax("/admin/themes.json");
+      themes = Array.isArray(response?.themes) ? response.themes : [];
+    } catch {
+      // Fail open with an empty picker: the banner keeps its saved theme_ids
+      // and every other field stays editable.
+      themes = [];
+    }
+    // Never write tracked state on a component that went away meanwhile.
+    if (this.isDestroying || this.isDestroyed) {
+      return;
+    }
+    this.themeOptions = themes
+      .filter((theme) => !theme.component)
+      .map((theme) => ({ id: Number(theme.id), name: theme.name }))
+      .sort((a, b) => a.name.localeCompare(b.name));
   }
 
   @action
   setValue(field, value) {
     this.values = { ...this.values, [field]: value };
+  }
+
+  @action
+  setThemeIds(values) {
+    // select-kit hands back the selected values; keep them as a clean list
+    // of unique integers so the payload matches the API contract.
+    const ids = [...new Set((values || []).map(Number))].filter((id) =>
+      Number.isFinite(id)
+    );
+    this.setValue("theme_ids", ids);
   }
 
   @action
@@ -226,6 +263,28 @@ export default class BannerForm extends Component {
             </select.Option>
           {{/each}}
         </DSelect>
+      </div>
+
+      <div class="dbc-admin-banner-form__field">
+        <label for="dbc-banner-theme-ids">{{i18n
+            "discourse_banner_carousel.admin.theme_ids"
+          }}</label>
+        <MultiSelect
+          @id="dbc-banner-theme-ids"
+          class="dbc-admin-banner-form__themes"
+          @value={{this.values.theme_ids}}
+          @content={{this.themeOptions}}
+          @onChange={{this.setThemeIds}}
+          @options={{hash
+            allowAny=false
+            castInteger=true
+            disabled=@saving
+            none="discourse_banner_carousel.admin.theme_ids_none"
+          }}
+        />
+        <p class="dbc-admin-banner-form__hint">
+          {{i18n "discourse_banner_carousel.admin.theme_ids_hint"}}
+        </p>
       </div>
 
       <div class="dbc-admin-banner-form__toggles">

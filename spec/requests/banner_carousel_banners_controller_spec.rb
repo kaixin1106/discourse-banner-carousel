@@ -65,6 +65,30 @@ RSpec.describe BannerCarousel::BannersController do
       expect(response.parsed_body["banners"].map { |banner| banner["id"] }).to eq([all_pages.id])
     end
 
+    it "exposes theme_ids and excludes theme-restricted banners without a route" do
+      theme = Fabricate(:theme)
+      unrestricted = BannerCarousel::Banner.create!(banner_attributes(position: 0))
+      restricted =
+        BannerCarousel::Banner.create!(
+          banner_attributes(theme_ids: [theme.id], position: 1),
+        )
+
+      # The preload serves the full list; theme scoping is applied client-side.
+      get "/banner-carousel/banners.json", params: { preload: "1" }
+      expect(response.parsed_body["banners"].map { |banner| banner["id"] }).to eq(
+        [unrestricted.id, restricted.id],
+      )
+      expect(
+        response.parsed_body["banners"].find { |b| b["id"] == restricted.id },
+      ).to include("theme_ids" => [theme.id])
+
+      # Without route (or theme) context, only banners shown everywhere remain.
+      get "/banner-carousel/banners.json"
+      expect(response.parsed_body["banners"].map { |banner| banner["id"] }).to eq(
+        [unrestricted.id],
+      )
+    end
+
     it "returns every active banner regardless of scope for the boot preload" do
       home = BannerCarousel::Banner.create!(banner_attributes(page_scope: "home", position: 0))
       discovery =
@@ -126,7 +150,10 @@ RSpec.describe BannerCarousel::BannersController do
       expect(etag).to be_present
       # Lenient browser caching: within max-age the tab serves from local
       # memory without even a conditional request; MessageBus nudges bust it.
-      expect(response.headers["Cache-Control"]).to eq("private, max-age=120")
+      # Directive order is not contractual (middleware may re-emit them).
+      expect(response.headers["Cache-Control"].split(",").map(&:strip).sort).to eq(
+        %w[max-age=120 private],
+      )
       expect(response.parsed_body["digest"]).to be_present
 
       get "/banner-carousel/banners.json",
@@ -266,6 +293,33 @@ RSpec.describe BannerCarousel::BannersController do
       banner = BannerCarousel::Banner.find(response.parsed_body.dig("banner", "id"))
       expect(banner.title).to be_nil
       expect(banner.image_url).to eq("https://cdn.example.test/release-notes.png")
+    end
+
+    it "persists theme ids supplied as strings and rejects unknown themes" do
+      theme = Fabricate(:theme)
+      other = Fabricate(:theme)
+
+      post "/admin/plugins/discourse-banner-carousel/banners.json",
+           params: {
+             banner:
+               banner_attributes(
+                 theme_ids: [theme.id.to_s, other.id.to_s, other.id.to_s],
+               ),
+           }
+
+      expect(response).to have_http_status(:created)
+      banner = BannerCarousel::Banner.find(response.parsed_body.dig("banner", "id"))
+      expect(banner.theme_ids).to contain_exactly(theme.id, other.id)
+      expect(response.parsed_body.dig("banner", "theme_ids")).to contain_exactly(
+        theme.id,
+        other.id,
+      )
+
+      put "/admin/plugins/discourse-banner-carousel/banners/#{banner.id}.json",
+          params: { banner: { theme_ids: ["12345678"] } }
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(banner.reload.theme_ids).to contain_exactly(theme.id, other.id)
     end
 
     it "serves the Ember application shell for direct admin deep links" do

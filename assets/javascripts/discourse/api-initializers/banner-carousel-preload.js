@@ -1,4 +1,5 @@
 import { withPluginApi } from "discourse/lib/plugin-api";
+import { isTesting } from "discourse/lib/environment";
 import { preloadBannerImages } from "discourse/plugins/discourse-banner-carousel/discourse/lib/banner-preload";
 
 // Warms the banner image cache while the forum boots. This is deliberately
@@ -10,6 +11,13 @@ export default {
   name: "discourse-banner-carousel-preload",
 
   initialize() {
+    if (isTesting()) {
+      // The QUnit harness boots the app once per module; a boot-time request
+      // nothing mocked would dangle and poison test isolation. Tests that
+      // exercise preloading register their own endpoints and call
+      // preloadBannerImages directly.
+      return;
+    }
     withPluginApi(() => {
       preloadBannerImages();
     });

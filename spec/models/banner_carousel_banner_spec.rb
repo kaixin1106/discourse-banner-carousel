@@ -51,6 +51,69 @@ RSpec.describe BannerCarousel::Banner do
       expect(banner.errors[:page_scope]).not_to be_empty
     end
 
+    it "accepts an empty or missing theme list as every theme" do
+      expect(build_banner(theme_ids: nil)).to be_valid
+      expect(build_banner(theme_ids: [])).to be_valid
+    end
+
+    it "normalizes theme ids into sorted unique integers" do
+      older = Fabricate(:theme)
+      newer = Fabricate(:theme)
+
+      banner =
+        build_banner(
+          theme_ids: [newer.id.to_s, older.id, newer.id, older.id.to_s, "abc"],
+        )
+
+      expect(banner).to be_valid
+      expect(banner.theme_ids).to eq([older.id, newer.id].sort)
+    end
+
+    it "splits a comma-joined theme id string" do
+      first = Fabricate(:theme)
+      second = Fabricate(:theme)
+      banner = build_banner(theme_ids: "#{second.id},#{first.id}")
+
+      expect(banner).to be_valid
+      expect(banner.theme_ids).to eq([first.id, second.id].sort)
+    end
+
+    it "rejects themes that do not exist while the list is being changed" do
+      banner = build_banner(theme_ids: [987_654])
+
+      expect(banner).not_to be_valid
+      expect(banner.errors[:theme_ids]).to include(
+        I18n.t("discourse_banner_carousel.errors.invalid_theme_ids"),
+      )
+    end
+
+    it "accepts existing themes and keeps working after they are deleted" do
+      theme = Fabricate(:theme)
+      banner = build_banner(theme_ids: [theme.id])
+
+      expect(banner).to be_valid
+
+      banner.save!
+      theme.destroy!
+
+      # A deleted theme must not invalidate unrelated edits to the banner.
+      expect(banner.reload.update!(title: "Renamed")).to eq(true)
+      expect(banner.theme_ids).to eq([theme.id])
+    end
+
+    it "caps the number of selectable themes" do
+      ids = (1..(BannerCarousel::Banner::MAX_THEME_IDS + 1)).to_a
+      banner = build_banner(theme_ids: ids)
+
+      expect(banner).not_to be_valid
+      expect(banner.errors[:theme_ids]).to include(
+        I18n.t(
+          "discourse_banner_carousel.errors.too_many_themes",
+          count: BannerCarousel::Banner::MAX_THEME_IDS,
+        ),
+      )
+    end
+
     it "requires the end of a schedule to be after its start" do
       start_time = 1.hour.from_now
       banner = build_banner(starts_at: start_time, ends_at: start_time)

@@ -20,6 +20,7 @@ import {
   warmImageUrl,
   whenPreloadListReady,
 } from "discourse/plugins/discourse-banner-carousel/discourse/lib/banner-preload";
+import { matchesThemeScope } from "discourse/plugins/discourse-banner-carousel/discourse/lib/banner-theme-scope";
 
 // Fallback autoplay delay, kept in sync with the
 // discourse_banner_carousel_autoplay_interval site setting default.
@@ -52,7 +53,20 @@ export const DRAG_ACTIVATE_PIXELS = 10;
 export const DRAG_COMMIT_MIN_PIXELS = 40;
 export const DRAG_COMMIT_RATIO = 0.18;
 export const DRAG_RESISTANCE = 0.85;
-export const DRAG_SETTLE_MS = 220;
+
+// A release faster than this many px/ms counts as a flick and commits even
+// below the distance threshold, like the throw gesture of native carousels.
+export const FLICK_COMMIT_VELOCITY = 0.6;
+// Pointer positions older than this are ignored when estimating flick speed.
+export const DRAG_VELOCITY_WINDOW_MS = 120;
+// Settle bounds: the release animation scales with the distance still ahead
+// of the finger, so a nearly-finished swipe snaps in quickly while an early
+// release glides longer instead of snapping.
+export const MIN_DRAG_SETTLE_MS = 120;
+export const MAX_DRAG_SETTLE_MS = 400;
+// Grace past the computed duration before layers swap, so the CSS transition
+// finishes visibly even where transitionend never fires (hidden tab, jsdom).
+export const DRAG_SETTLE_BUFFER_MS = 60;
 
 // Remembers an explicit user pause across page loads. The key is exported so
 // tests can clear the browser storage between cases.
@@ -113,15 +127,28 @@ export function routeScopeFor(
 
 // Pure decision helper for the touch swipe gesture so it can be unit tested
 // without dispatching pointer events.
-export function swipeDecision({ dx, dy, width }) {
+export function swipeDecision({ dx, dy, width, velocity = 0 }) {
   const threshold = Math.max(
     DRAG_COMMIT_MIN_PIXELS,
     (width || 0) * DRAG_COMMIT_RATIO
   );
-  if (Math.abs(dx) < threshold || Math.abs(dx) <= Math.abs(dy)) {
+  if (Math.abs(dx) <= Math.abs(dy)) {
     return null;
   }
-  return dx < 0 ? "forward" : "backward";
+  if (Math.abs(dx) >= threshold) {
+    return dx < 0 ? "forward" : "backward";
+  }
+  // Flick: a quick release in the dragged direction commits even though the
+  // finger travelled less than the distance threshold. Movements at or below
+  // the activation distance stay rejected so taps can never page by accident.
+  if (
+    Math.abs(dx) >= DRAG_ACTIVATE_PIXELS &&
+    Math.abs(velocity) >= FLICK_COMMIT_VELOCITY &&
+    Math.sign(velocity) === Math.sign(dx)
+  ) {
+    return dx < 0 ? "forward" : "backward";
+  }
+  return null;
 }
 
 function readStoredPause() {
@@ -149,6 +176,14 @@ function numberedBanners(banners) {
   return banners.map((banner, index) => ({ banner, number: index + 1 }));
 }
 
+// Pointer events normally carry a monotonic timeStamp; exotic environments
+// (some test DOMs) report 0, so fall back to wall time for velocity samples.
+function eventClock(event) {
+  return typeof event.timeStamp === "number" && event.timeStamp > 0
+    ? event.timeStamp
+    : Date.now();
+}
+
 export default class BannerCarousel extends Component {
   @service router;
   @service siteSettings;
@@ -169,8 +204,10 @@ export default class BannerCarousel extends Component {
   @tracked dragOffset = 0;
   @tracked dragActive = false;
   @tracked dragSettling = false;
+  @tracked dragSettleDuration = 0;
   @tracked dragUnderBanner;
   @tracked dragUnderNumber = 0;
+  @tracked dragUnderOffset = 0;
 
   timer = null;
   scheduleTimer = null;
@@ -189,6 +226,21 @@ export default class BannerCarousel extends Component {
   dragStartY = null;
   dragTargetIndex = 0;
   pendingDragDx = 0;
+  // Viewport width captured at activation; drives the off-screen parking
+  // spot of the waiting slide and the proportional settle duration.
+  dragWidth = 0;
+  // Which side the waiting slide enters from: +1 means it waits on the right
+  // (a forward drag), -1 on the left. Both travelling layers share one delta
+  // so they move as a continuous strip under the finger.
+  dragUnderSide = 1;
+  // Recent pointer positions for the flick velocity estimate.
+  dragSamples = [];
+  // Pending settle outcome, applied only once the release motion has ended.
+  settleCommit = false;
+  settleTargetIndex = 0;
+  // Set after a real drag so the click that follows the lift can be swallowed
+  // instead of opening the banner link underneath the finger.
+  dragClickGuarded = false;
 
   constructor() {
     super(...arguments);
@@ -238,7 +290,12 @@ export default class BannerCarousel extends Component {
   }
 
   get visibleBanners() {
-    return this.banners.filter((banner) => this.matchesRoute(banner));
+    // Like route scoping, theme scoping is resolved locally: the full active
+    // list already carries every banner's theme_ids, and the active interface
+    // theme only changes with a full page reload.
+    return this.banners.filter(
+      (banner) => this.matchesRoute(banner) && matchesThemeScope(banner)
+    );
   }
 
   get hasMultipleBanners() {
@@ -361,18 +418,32 @@ export default class BannerCarousel extends Component {
 
   // Custom properties consumed by the stylesheet: the transition duration and
   // the autoplay interval (used by the Ken Burns zoom and the dot progress),
-  // plus the parallax depth fraction (image lag and its overscan zoom).
+  // plus the parallax depth fraction (image lag and its overscan zoom). While
+  // a release settle runs, the proportional settle duration joins them.
   get viewportStyle() {
+    const settle =
+      this.dragSettling && this.dragSettleDuration > 0
+        ? ` --dbc-drag-settle-duration: ${this.dragSettleDuration}ms;`
+        : "";
     return htmlSafe(
-      `--dbc-animation-duration: ${this.animationDuration}ms; --dbc-autoplay-delay: ${this.autoplayDelay}ms; --dbc-parallax: ${this.parallaxStrength};`
+      `--dbc-animation-duration: ${this.animationDuration}ms; --dbc-autoplay-delay: ${this.autoplayDelay}ms; --dbc-parallax: ${this.parallaxStrength};${settle}`
     );
   }
 
+  // While a finger drags or a release settles, both travelling layers are
+  // positioned directly instead of by keyframes.
   get incomingLayerStyle() {
-    if (this.dragOffset === 0 && !this.dragSettling) {
+    if (!this.dragActive && !this.dragSettling) {
       return undefined;
     }
     return htmlSafe(`transform: translate3d(${this.dragOffset}px, 0, 0);`);
+  }
+
+  get dragUnderLayerStyle() {
+    if (!this.dragUnderBanner) {
+      return undefined;
+    }
+    return htmlSafe(`transform: translate3d(${this.dragUnderOffset}px, 0, 0);`);
   }
 
   get autoplayDelay() {
@@ -675,6 +746,7 @@ export default class BannerCarousel extends Component {
       !this.hasMultipleBanners ||
       this.userPaused ||
       this.dragActive ||
+      this.dragSettling ||
       this.reducedMotion ||
       typeof window === "undefined"
     ) {
@@ -736,6 +808,11 @@ export default class BannerCarousel extends Component {
   }
 
   moveTo(index, direction) {
+    if (this.dragSettling) {
+      // A manual jump mid-settle snaps the release to its result first, so
+      // two animations never fight over the same layers.
+      this.completeDragGesture();
+    }
     if (this.reducedMotion || this.animationMode === "none") {
       this.clearTransition();
     } else {
@@ -795,9 +872,16 @@ export default class BannerCarousel extends Component {
     if (this.dragPointerId !== null) {
       return;
     }
+    // Touching down mid-settle snaps the previous release to its result so
+    // the new gesture always starts from rest with clean layer state.
+    if (this.dragSettling) {
+      this.completeDragGesture();
+    }
     this.dragPointerId = event.pointerId;
     this.dragStartX = event.clientX;
     this.dragStartY = event.clientY;
+    this.dragWidth = 0;
+    this.dragSamples = [{ t: eventClock(event), x: event.clientX }];
   }
 
   @action
@@ -807,6 +891,8 @@ export default class BannerCarousel extends Component {
     }
     const dx = event.clientX - this.dragStartX;
     const dy = event.clientY - this.dragStartY;
+
+    this.recordDragSample(event);
 
     if (!this.dragActive) {
       // Activate on a clearly horizontal intent so vertical page scrolling
@@ -822,24 +908,60 @@ export default class BannerCarousel extends Component {
         this.resetDrag();
         return;
       }
+      // Stop any in-flight transition so the layers answer the finger
+      // immediately instead of finishing their keyframes first.
+      this.clearTransition();
       const forward = dx < 0;
+      const width = event.currentTarget?.getBoundingClientRect?.().width || 0;
       const targetIndex = forward
         ? (this.currentIndex + 1) % count
         : (this.currentIndex - 1 + count) % count;
       this.dragActive = true;
+      this.dragWidth = width;
+      // The waiting slide parks just off-screen on the side it will enter
+      // from, then travels glued to the dragged one.
+      this.dragUnderSide = forward ? 1 : -1;
+      this.dragUnderOffset = (forward ? 1 : -1) * width;
       this.dragTargetIndex = targetIndex;
       this.dragUnderBanner = this.visibleBanners[targetIndex];
       this.dragUnderNumber = targetIndex + 1;
       this.stopAutoplay();
     }
 
-    // Coalesce the movement into the next animation frame; dragOffset itself
-    // is untouched here so intermediate pointer events cause no re-renders.
+    // Coalesce the movement into the next animation frame; the tracked
+    // offsets themselves are untouched here so intermediate pointer events
+    // cause no re-renders.
     this.scheduleDragOffset(dx);
   }
 
+  // Keeps a short window of recent pointer positions so the release can tell
+  // a deliberate flick from a slow drag.
+  recordDragSample(event) {
+    const samples = this.dragSamples;
+    const now = eventClock(event);
+    samples.push({ t: now, x: event.clientX });
+    const cutoff = now - DRAG_VELOCITY_WINDOW_MS;
+    while (samples.length > 2 && samples[0].t < cutoff) {
+      samples.shift();
+    }
+  }
+
+  dragVelocity() {
+    const samples = this.dragSamples;
+    if (samples.length < 2) {
+      return 0;
+    }
+    const first = samples[0];
+    const last = samples[samples.length - 1];
+    const dt = last.t - first.t;
+    if (dt <= 0) {
+      return 0;
+    }
+    return (last.x - first.x) / dt;
+  }
+
   // Pointer moves fire far more often than frames; coalesce them so the
-  // tracked offset (and therefore the re-render) updates at most once per
+  // tracked offsets (and therefore the re-render) update at most once per
   // animation frame instead of once per pointermove event.
   scheduleDragOffset(dx) {
     this.pendingDragDx = dx;
@@ -849,7 +971,11 @@ export default class BannerCarousel extends Component {
         if (this.dragPointerId === null || this.destroyed) {
           return;
         }
-        this.dragOffset = this.pendingDragDx * DRAG_RESISTANCE;
+        // One shared delta drives both layers so they travel in lockstep as
+        // a continuous strip, like a native film-strip carousel.
+        const offset = this.pendingDragDx * DRAG_RESISTANCE;
+        this.dragOffset = offset;
+        this.dragUnderOffset = this.dragUnderSide * this.dragWidth + offset;
       });
     }
   }
@@ -867,11 +993,13 @@ export default class BannerCarousel extends Component {
       return;
     }
     this.cancelDragFrame();
+    this.recordDragSample(event);
     // Apply the last observed movement synchronously so the commit decision
     // sees the exact finger position even if its frame was still pending.
-    this.dragOffset = this.pendingDragDx * DRAG_RESISTANCE;
+    const offset = this.pendingDragDx * DRAG_RESISTANCE;
+    this.dragOffset = offset;
+    this.dragUnderOffset = this.dragUnderSide * this.dragWidth + offset;
     const wasActive = this.dragActive;
-    const offset = this.dragOffset;
     const targetIndex = this.dragTargetIndex;
     this.dragPointerId = null;
     this.dragStartX = null;
@@ -882,52 +1010,149 @@ export default class BannerCarousel extends Component {
       return;
     }
 
-    const width = event.currentTarget?.getBoundingClientRect?.().width || 0;
+    // A real horizontal drag happened: swallow the click browsers fire right
+    // after the lift so a swipe never opens the banner link underneath.
+    this.dragClickGuarded = true;
+
+    const width =
+      event.currentTarget?.getBoundingClientRect?.().width || this.dragWidth;
     const direction = offset < 0 ? "forward" : "backward";
+    // A gesture that reversed past its starting point springs back instead of
+    // committing towards the neighbour picked at activation time.
+    const sameIntent = (direction === "forward") === (this.dragUnderSide === 1);
     const commits =
-      swipeDecision({ dx: offset, dy: 0, width }) === direction &&
+      sameIntent &&
+      swipeDecision({
+        dx: offset,
+        dy: 0,
+        width,
+        velocity: this.dragVelocity(),
+      }) === direction &&
       targetIndex !== this.currentIndex;
 
-    // Spring the dragged layer back to rest (possibly swapping its banner to
-    // the committed target) while the underlay keeps the previous frame
-    // visible, then drop the underlay once the settle transition ends.
+    this.beginDragSettle({ commits, targetIndex, direction });
+  }
+
+  // Release: ease both travelling layers to their resting position instead of
+  // snapping. On a commit the dragged banner glides fully off while the
+  // waiting one arrives at rest; otherwise everything springs back. The slide
+  // swap happens only once the motion has ended, so no frame ever jumps.
+  beginDragSettle({ commits, targetIndex, direction }) {
+    this.settleCommit = commits;
+    this.settleTargetIndex = targetIndex;
+    const exit = (direction === "forward" ? -1 : 1) * this.dragWidth;
+    const park = this.dragUnderSide * this.dragWidth;
+    const toOffset = commits ? exit : 0;
+    const toUnderOffset = commits ? 0 : park;
+
+    if (this.reducedMotion || this.animationMode === "none") {
+      // Respect reduced motion and disabled animations: land instantly.
+      this.dragOffset = toOffset;
+      this.dragUnderOffset = toUnderOffset;
+      this.completeDragGesture();
+      return;
+    }
+
+    // Scale the duration to the distance still ahead: a flick that already
+    // covered most of the width snaps in fast, an early release glides.
+    const travel = Math.max(
+      Math.abs(toOffset - this.dragOffset),
+      Math.abs(toUnderOffset - this.dragUnderOffset)
+    );
+    const fraction =
+      this.dragWidth > 0 ? Math.min(1, travel / this.dragWidth) : 0.55;
+    this.dragSettleDuration = Math.round(
+      MIN_DRAG_SETTLE_MS +
+        (MAX_DRAG_SETTLE_MS - MIN_DRAG_SETTLE_MS) * fraction
+    );
     this.dragSettling = true;
-    this.dragOffset = 0;
-    if (commits) {
+    this.dragOffset = toOffset;
+    this.dragUnderOffset = toUnderOffset;
+    // The timeout is the authoritative finalizer (it fires even when
+    // transitionend is swallowed by a hidden tab); the transitionend handler
+    // on the travelling layer simply lands earlier when available.
+    this.settleTimer = window.setTimeout(() => {
+      this.settleTimer = null;
+      this.completeDragGesture();
+    }, this.dragSettleDuration + DRAG_SETTLE_BUFFER_MS);
+  }
+
+  // Lands the pending settle exactly once: swaps the deck on a commit, drops
+  // the travelling layers, and resumes autoplay. Extra invocations from the
+  // timer, transitionend, or an interruption are no-ops.
+  completeDragGesture() {
+    this.cancelSettleTimer();
+    this.dragSettling = false;
+    if (this.settleCommit && this.settleTargetIndex !== this.currentIndex) {
       this.clearTransition();
-      this.currentIndex = targetIndex;
+      this.currentIndex = this.settleTargetIndex;
+      this.scheduleNextSlideWarm();
     }
-    if (typeof window !== "undefined") {
-      this.settleTimer = window.setTimeout(() => {
-        this.settleTimer = null;
-        this.dragSettling = false;
-        this.dragUnderBanner = undefined;
-        this.dragUnderNumber = 0;
-      }, DRAG_SETTLE_MS);
-    } else {
-      this.dragSettling = false;
-      this.dragUnderBanner = undefined;
-      this.dragUnderNumber = 0;
-    }
+    this.settleCommit = false;
+    this.settleTargetIndex = 0;
+    this.dragOffset = 0;
+    this.dragUnderOffset = 0;
+    this.dragUnderBanner = undefined;
+    this.dragUnderNumber = 0;
+    this.dragUnderSide = 1;
+    this.dragWidth = 0;
+    this.dragSamples = [];
     this.startAutoplay();
   }
 
-  resetDrag() {
-    this.cancelDragFrame();
+  cancelSettleTimer() {
     if (this.settleTimer !== null && typeof window !== "undefined") {
       window.clearTimeout(this.settleTimer);
       this.settleTimer = null;
     }
+  }
+
+  @action
+  onDragSettleEnd(event) {
+    if (
+      !this.dragSettling ||
+      event.target !== event.currentTarget ||
+      event.propertyName !== "transform"
+    ) {
+      return;
+    }
+    // The release transition really finished: land without waiting for the
+    // fallback timeout.
+    this.completeDragGesture();
+  }
+
+  @action
+  swallowClickAfterDrag(event) {
+    if (!this.dragClickGuarded) {
+      return;
+    }
+    // Consume exactly the one click that follows a drag; plain taps pass.
+    this.dragClickGuarded = false;
+    event.preventDefault();
+    event.stopPropagation();
+  }
+
+  resetDrag() {
+    this.cancelDragFrame();
+    this.cancelSettleTimer();
     this.dragPointerId = null;
     this.dragStartX = null;
     this.dragStartY = null;
     this.dragTargetIndex = 0;
     this.dragActive = false;
     this.dragSettling = false;
+    this.dragSettleDuration = 0;
+    this.settleCommit = false;
+    this.settleTargetIndex = 0;
     this.dragOffset = 0;
     this.pendingDragDx = 0;
+    this.dragUnderOffset = 0;
+    this.dragUnderSide = 1;
+    this.dragWidth = 0;
+    this.dragSamples = [];
     this.dragUnderBanner = undefined;
     this.dragUnderNumber = 0;
+    this.dragClickGuarded = false;
   }
 
   matchesRoute(banner) {
@@ -966,18 +1191,21 @@ export default class BannerCarousel extends Component {
             {{this.parallaxClass}}
             {{this.edgeShadowClass}}
             {{this.transitionClass}}
-            {{if this.dragActive 'dbc-is-dragging'}}"
+            {{if this.dragActive 'dbc-is-dragging'}}
+            {{if this.dragSettling 'dbc-is-settling'}}"
           style={{this.viewportStyle}}
           aria-live={{this.announcementMode}}
           {{on "pointerdown" this.dragStart}}
           {{on "pointermove" this.dragMove}}
           {{on "pointerup" this.dragEnd}}
           {{on "pointercancel" this.dragEnd}}
+          {{on "click" this.swallowClickAfterDrag}}
         >
           <div
             class="dbc-banner-carousel__layer --incoming"
             style={{this.incomingLayerStyle}}
             {{on "animationend" this.finishTransition}}
+            {{on "transitionend" this.onDragSettleEnd}}
           >
             {{#if this.currentBanner.target_url}}
               <a
@@ -1002,6 +1230,7 @@ export default class BannerCarousel extends Component {
           {{#if this.dragUnderBanner}}
             <div
               class="dbc-banner-carousel__layer --under"
+              style={{this.dragUnderLayerStyle}}
               aria-hidden="true"
             >
               <BannerCarouselSlide

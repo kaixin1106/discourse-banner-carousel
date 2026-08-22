@@ -59,6 +59,7 @@ export default class AdminPluginsBannerCarouselBannersNewController extends Cont
       position: Number(values.position || 0),
       upload_id: values.upload_id || null,
       mobile_upload_id: values.mobile_upload_id || null,
+      theme_ids: (values.theme_ids || []).map(Number),
       starts_at: serializeDate(values.starts_at),
       ends_at: serializeDate(values.ends_at),
     };

@@ -41,8 +41,12 @@ module BannerCarousel
           serialized = Banner.filter_serialized_for_route(banners, route_name)
         else
           # Without a route (for example, a third-party API client), only
-          # banners explicitly marked for every page are returned.
-          serialized = banners.select { |banner| banner["page_scope"] == "all" }
+          # banners explicitly marked for every page and every theme are
+          # returned.
+          serialized =
+            banners.select do |banner|
+              banner["page_scope"] == "all" && Array(banner["theme_ids"]).empty?
+            end
         end
       end
 
@@ -166,6 +170,7 @@ module BannerCarousel
           :target_url,
           :alt_text,
           :page_scope,
+          :theme_ids,
           :enabled,
           :blank_image,
           :position,
@@ -173,12 +178,21 @@ module BannerCarousel
           :ends_at,
           :upload_id,
           :mobile_upload_id,
+          theme_ids: [],
         )
 
       %i[enabled blank_image].each do |attribute|
         next unless permitted.key?(attribute)
 
         permitted[attribute] = ActiveModel::Type::Boolean.new.cast(permitted[attribute])
+      end
+
+      if permitted.key?(:theme_ids)
+        permitted[:theme_ids] =
+          Array(permitted[:theme_ids])
+            .map { |value| Integer(value, exception: false) }
+            .compact
+            .uniq
       end
 
       if permitted.key?(:position)

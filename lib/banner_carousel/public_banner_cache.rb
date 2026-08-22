@@ -11,7 +11,7 @@ module BannerCarousel
   # once per request. The cache is swept whenever a banner is written; upload
   # security flips that happen outside this plugin are bounded by the TTL.
   module PublicBannerCache
-    CACHE_KEY = "banner_carousel/public-payload/3"
+    CACHE_KEY = "banner_carousel/public-payload/4"
     # Lenient by design: live changes are pushed over MessageBus and clients
     # bust their browser cache when a nudge arrives, so a stale payload only
     # ever survives until the next bus tick or the fallback poll.

@@ -10,6 +10,7 @@ export default class AdminPluginsBannerCarouselBannersNewRoute extends Discourse
       target_url: "",
       alt_text: "",
       page_scope: "all",
+      theme_ids: [],
       enabled: true,
       blank_image: false,
       position: 0,

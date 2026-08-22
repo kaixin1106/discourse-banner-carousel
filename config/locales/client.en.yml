@@ -55,6 +55,11 @@ en:
         target_url: "Target URL"
         alt_text: "Alternative text"
         page_scope: "Page range"
+        theme_ids: "Themes"
+        theme_ids_none: "All themes"
+        theme_ids_hint:
+          "Restrict the banner to the selected themes. Leave empty to show it
+          on every theme."
         enabled: "Enabled"
         blank_image: "Use blank image placeholder"
         starts_at: "Publish at"

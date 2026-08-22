@@ -16,6 +16,7 @@ module BannerCarousel
                :target_url,
                :alt_text,
                :page_scope,
+               :theme_ids,
                :blank_image
 
     def image_url
