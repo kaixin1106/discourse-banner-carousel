@@ -17,6 +17,7 @@ zh_CN:
         overlay: "覆盖"
         slide: "滑动"
         fade: "淡入淡出"
+        zoom: "缩放淡化"
         none: "无动画"
       copy_styles:
         bar: "实色条"
@@ -25,10 +26,15 @@ zh_CN:
         bottom_left: "左下角"
         center: "居中"
         bottom_center: "底部居中"
+      controls_positions:
+        overlay: "叠加在图片上"
+        below: "横幅下方条带"
       animation_easings:
         gentle: "柔和"
         smooth: "平滑"
         snappy: "灵敏"
+        expo: "疾停（Expo）"
+        back: "回弹（Back）"
         linear: "线性"
       admin:
         title: "横幅轮播"

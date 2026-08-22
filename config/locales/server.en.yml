@@ -1,12 +1,16 @@
 en:
   site_settings:
-    discourse_banner_carousel_animation_mode: "Animation mode used when changing banners. Overlay moves the new banner over the old one; Slide moves both banners together."
+    discourse_banner_carousel_animation_mode: "Animation mode used when changing banners. Overlay moves the new banner over the old one; Slide moves both banners together; Fade dissolves the new banner in; Zoom fade dissolves it in with a slight enlargement for a cinematic feel."
     discourse_banner_carousel_animation_easing: "Speed curve used by banner transitions."
     discourse_banner_carousel_autoplay_interval: "Number of seconds each banner is shown before automatically switching to the next one."
     discourse_banner_carousel_animation_duration: "Duration of the banner transition animation in milliseconds."
     discourse_banner_carousel_copy_style: "Presentation of banner titles and subtitles. Bar shows them on a solid strip below the image; Scrim blends them into a gradient over the image."
     discourse_banner_carousel_copy_position: "Position of banner titles and subtitles on the banner."
     discourse_banner_carousel_ken_burns: "Slowly zoom banner images while they are shown for a subtle cinematic effect."
+    discourse_banner_carousel_controls_position: "Placement of the carousel controls. Overlay floats them on the image as a frosted pill and reveals the arrows on hover; Below keeps them in a strip under the banner."
+    discourse_banner_carousel_parallax: "Let the slide image lag behind its layer during slide transitions so foreground and background move at different speeds, adding depth."
+    discourse_banner_carousel_parallax_strength: "How far the image lags behind its travelling layer, as a percentage of the layer width. Higher values feel deeper but zoom the picture more."
+    discourse_banner_carousel_edge_shadow: "Cast a soft directional shadow from the travelling banner onto the one beneath it while switching."
   discourse_banner_carousel:
     title: "Banner carousel"
     errors:

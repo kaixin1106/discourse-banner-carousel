@@ -9,7 +9,7 @@ module BannerCarousel
     end
 
     def self.values
-      @values ||= %w[overlay slide fade none].map do |value|
+      @values ||= %w[overlay slide fade zoom none].map do |value|
         {
           name: "discourse_banner_carousel.animation_modes.#{value}",
           value: value,
@@ -28,9 +28,28 @@ module BannerCarousel
     end
 
     def self.values
-      @values ||= %w[gentle smooth snappy linear].map do |value|
+      @values ||= %w[gentle smooth snappy expo back linear].map do |value|
         {
           name: "discourse_banner_carousel.animation_easings.#{value}",
+          value: value,
+        }
+      end
+    end
+
+    def self.translate_names?
+      true
+    end
+  end
+
+  class ControlsPositionSetting < EnumSiteSetting
+    def self.valid_value?(value)
+      values.any? { |option| option[:value] == value }
+    end
+
+    def self.values
+      @values ||= %w[overlay below].map do |value|
+        {
+          name: "discourse_banner_carousel.controls_positions.#{value}",
           value: value,
         }
       end

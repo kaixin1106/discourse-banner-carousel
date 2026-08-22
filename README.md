@@ -113,35 +113,71 @@ While the forum is loading, the plugin fetches the list of every active banner
 and warms the browser cache — but only for images that can actually be shown:
 banners scoped to the entry route (guessed from the URL, refined by the
 carousel once the router settles) and the device's `<picture>` variant, so a
-desktop visitor no longer downloads mobile images. The first visible slide is
-fetched at high priority; remaining slides warm one at a time while the
-browser is idle, so they never compete with critical boot resources. This
-preload is deliberately **non-blocking**: it never delays the first paint or
-keeps the native splash screen visible, and the carousel's first render only
-waits a bounded window (2 s) for the preloaded list before falling back to its
-own request. A failed preload request fails open.
+desktop visitor no longer downloads mobile images. Only the first visible
+slide (high priority) and the next slide are warmed during boot; autoplay
+always advances to a warmed slide, so transitions stay instant without ever
+downloading the whole deck. Anything further is warmed lazily — when rotation
+reaches it, or on hover of its navigation dot — and then stays cached for the
+session. Users whose browser asks to save data (`Save-Data`) get no
+speculative warm-up at all. This preload is deliberately **non-blocking**: it
+never delays the first paint or keeps the native splash screen visible, and
+the carousel's first render only waits a bounded window (2 s) for the
+preloaded list before falling back to its own request. A failed preload
+request fails open.
 
 The carousel always works on the full active list and scopes it locally, so
 navigating between pages never triggers another banner request. Live changes
 are pushed to open tabs over MessageBus
 (`/discourse-banner-carousel/changed`); a 5-minute fallback poll covers missed
-messages, and every poll revalidates against the endpoint's ETag, so an
-unchanged payload costs an empty `304` instead of a full rebuild.
+messages. Responses carry a short `max-age`, so open tabs usually serve the
+payload from local memory without any request at all; a MessageBus nudge
+revalidates with a cache-busting parameter to punch through it.
+
+### Automatic image variants
+
+Uploaded banner images do not have to be pre-sized: upload one high-resolution
+asset and the plugin generates 960 px and 1920 px wide variants through
+Discourse's image pipeline (`OptimizedImage`). The serializer exposes them as
+`image_srcset` / `mobile_image_srcset` width descriptors plus a `sizes`
+declaration of the carousel's real layout width, so each visitor's browser
+downloads only the smallest variant that covers its viewport and pixel density
+— and decodes a small bitmap instead of a huge one, which keeps slide
+transitions smooth on phones. The original file is never served to visitors;
+explicit mobile uploads still take precedence over the automatic variants,
+external image URLs pass through untouched, narrower originals are never
+upscaled, and a failed resize simply falls back to the original URL.
 
 Open **Admin -> Plugins -> Banner carousel -> Settings** to configure motion.
-`Animation mode` provides four options: `Overlay` moves the incoming image over
+`Animation mode` provides five options: `Overlay` moves the incoming image over
 the stationary old image, `Slide` moves both images together in the same
-direction, `Fade` dissolves the incoming image in over the stationary one, and
+direction, `Fade` dissolves the incoming image in over the stationary one,
+`Zoom fade` dissolves it in with a slight enlargement for a cinematic feel, and
 `None` switches instantly. `Animation easing` provides Gentle, Smooth, Snappy,
-and Linear speed curves, and `Animation duration` controls how long the
-transition takes (150–1500 ms, default 420 ms). In the animated modes the old
-image remains rendered until the incoming image has fully arrived.
+Expo (aggressive deceleration), Back (slight overshoot), and Linear speed
+curves, and `Animation duration` controls how long the transition takes
+(150–1500 ms, default 420 ms). In the animated modes the old image remains
+rendered until the incoming image has fully arrived.
 
 `Copy style` controls how titles and subtitles are presented: `Solid bar`
 shows them on a strip below the image, while `Gradient scrim` blends them into
 a gradient over the image itself. `Copy position` places them at the bottom
 left (default), centered, or bottom center. `Ken Burns effect` slowly zooms
 banner images while they are shown for a subtle cinematic feel.
+
+`Controls position` decides where the carousel controls live. `Overlaid on the
+image` (default) floats them on the banner as a frosted dark pill in the
+bottom-right corner — arrows stay hidden until the visitor hovers or focuses
+the carousel, and narrow touch screens drop the arrows entirely in favor of
+swiping. `Strip below the banner` keeps the classic row underneath.
+`Parallax depth` lets the slide image lag behind its travelling layer during
+overlay and slide transitions so foreground and background move at different
+speeds, and `Parallax strength` tunes that lag (5–40% of the layer width,
+default 22%); the image is overscanned by the same amount, so its frame is
+never revealed. `Edge shadow` casts a soft directional shadow from the
+travelling banner onto the one beneath it, including while a swipe gesture is
+in progress, which makes the moving banner read as a lifted layer. Parallax
+and the shadow apply only to the horizontal modes; fade and zoom keep their
+own motion language.
 
 `Autoplay interval` accepts a number of seconds (minimum 1, default 5) and
 controls how long each banner stays on screen before the carousel
@@ -224,11 +260,13 @@ only banners configured for all pages.
 every scope; this is what the boot preload and the carousel itself consume, so
 route switching happens client-side without further requests.
 
-The payload is cached server-side for 60 seconds and swept whenever a banner is
+The payload is cached server-side for 5 minutes and swept whenever a banner is
 written (create, update, destroy, reorder, or upload detachment). Responses
-carry an ETag plus a `digest` field: unchanged polls revalidate to an empty
-`304`, and MessageBus clients compare the pushed digest against the rendered
-one before refetching.
+carry an ETag, a `digest` field and `Cache-Control: private, max-age=120`:
+within that window open tabs serve the payload from local memory, later polls
+revalidate to an empty `304`, and MessageBus clients compare the pushed digest
+against the rendered one before refetching (busting the browser cache with a
+timestamp parameter when a change is signaled).
 
 Administrator endpoints are:
 
@@ -243,9 +281,11 @@ PUT    /admin/plugins/discourse-banner-carousel/banners/reorder.json
 
 Desktop and mobile images can use either configured URLs or Discourse Upload
 records. Uploaded images take precedence over URL fallbacks, are retained with
-`UploadReference`, and are cooked through Discourse's URL helper. Because the
-banner endpoint is public, secure uploads are rejected and are also filtered
-if an existing upload later becomes secure.
+`UploadReference`, and are cooked through Discourse's URL helper. Upload-backed
+banners additionally expose `image_srcset` / `mobile_image_srcset` (see
+"Automatic image variants"); both fields are `null` when no variants apply.
+Because the banner endpoint is public, secure uploads are rejected and are
+also filtered if an existing upload later becomes secure.
 
 ## Local validation
 

@@ -124,6 +124,9 @@ RSpec.describe BannerCarousel::BannersController do
       expect(response).to have_http_status(:ok)
       etag = response.headers["ETag"]
       expect(etag).to be_present
+      # Lenient browser caching: within max-age the tab serves from local
+      # memory without even a conditional request; MessageBus nudges bust it.
+      expect(response.headers["Cache-Control"]).to eq("private, max-age=120")
       expect(response.parsed_body["digest"]).to be_present
 
       get "/banner-carousel/banners.json",

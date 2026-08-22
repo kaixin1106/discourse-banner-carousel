@@ -15,7 +15,9 @@ import { i18n } from "discourse-i18n";
 import BannerCarouselSlide from "discourse/plugins/discourse-banner-carousel/discourse/components/banner-carousel-slide";
 import {
   PRELOAD_ENDPOINT,
+  preferredImageUrl,
   takePreloadedBanners,
+  warmImageUrl,
   whenPreloadListReady,
 } from "discourse/plugins/discourse-banner-carousel/discourse/lib/banner-preload";
 
@@ -56,10 +58,27 @@ export const DRAG_SETTLE_MS = 220;
 // tests can clear the browser storage between cases.
 export const PAUSE_STORAGE_KEY = "discourse_banner_carousel_user_paused";
 
-const ANIMATION_MODES = new Set(["overlay", "slide", "fade", "none"]);
-const ANIMATION_EASINGS = new Set(["gentle", "smooth", "snappy", "linear"]);
+const ANIMATION_MODES = new Set(["overlay", "slide", "fade", "zoom", "none"]);
+const ANIMATION_EASINGS = new Set([
+  "gentle",
+  "smooth",
+  "snappy",
+  "expo",
+  "back",
+  "linear",
+]);
 const COPY_STYLES = new Set(["bar", "scrim"]);
 const COPY_POSITIONS = new Set(["bottom_left", "center", "bottom_center"]);
+const CONTROL_POSITIONS = new Set(["overlay", "below"]);
+
+// Transition depth tuning, kept in sync with the
+// discourse_banner_carousel_parallax_strength site setting bounds. The value
+// is the fraction of the layer width by which the image lags behind its own
+// layer; the stylesheet derives the matching overscan zoom from it so the
+// picture never reveals its frame.
+export const DEFAULT_PARALLAX_PERCENT = 22;
+export const MIN_PARALLAX_PERCENT = 5;
+export const MAX_PARALLAX_PERCENT = 40;
 
 export function routeScopeFor(
   routeName,
@@ -286,6 +305,47 @@ export default class BannerCarousel extends Component {
       : "";
   }
 
+  // Parallax slide depth: lets the slide image lag behind its travelling
+  // layer so foreground and background move at different speeds.
+  get parallaxClass() {
+    return this.siteSettings.discourse_banner_carousel_parallax
+      ? "dbc-parallax"
+      : "";
+  }
+
+  // Directional edge shadow cast by the travelling banner onto the one
+  // beneath it; the stylesheet scopes it to horizontal modes only.
+  get edgeShadowClass() {
+    return this.siteSettings.discourse_banner_carousel_edge_shadow
+      ? "dbc-edge-shadow"
+      : "";
+  }
+
+  // Controls live either as a frosted pill overlaid on the image (default)
+  // or as the classic strip below the banner.
+  get controlsPosition() {
+    const position =
+      this.siteSettings.discourse_banner_carousel_controls_position;
+    return CONTROL_POSITIONS.has(position) ? position : "overlay";
+  }
+
+  get controlsPositionClass() {
+    return `dbc-controls-${this.controlsPosition}`;
+  }
+
+  get parallaxStrength() {
+    const value = Number(
+      this.siteSettings.discourse_banner_carousel_parallax_strength
+    );
+    if (!Number.isFinite(value)) {
+      return DEFAULT_PARALLAX_PERCENT / 100;
+    }
+    return (
+      Math.min(MAX_PARALLAX_PERCENT, Math.max(MIN_PARALLAX_PERCENT, value)) /
+      100
+    );
+  }
+
   get animationDuration() {
     const duration = Number(
       this.siteSettings.discourse_banner_carousel_animation_duration
@@ -300,10 +360,11 @@ export default class BannerCarousel extends Component {
   }
 
   // Custom properties consumed by the stylesheet: the transition duration and
-  // the autoplay interval (used by the Ken Burns zoom and the dot progress).
+  // the autoplay interval (used by the Ken Burns zoom and the dot progress),
+  // plus the parallax depth fraction (image lag and its overscan zoom).
   get viewportStyle() {
     return htmlSafe(
-      `--dbc-animation-duration: ${this.animationDuration}ms; --dbc-autoplay-delay: ${this.autoplayDelay}ms;`
+      `--dbc-animation-duration: ${this.animationDuration}ms; --dbc-autoplay-delay: ${this.autoplayDelay}ms; --dbc-parallax: ${this.parallaxStrength};`
     );
   }
 
@@ -337,7 +398,10 @@ export default class BannerCarousel extends Component {
     return this.requestBanners(this.router.currentRoute);
   }
 
-  async requestBanners(routeInfo, { background = false } = {}) {
+  async requestBanners(
+    routeInfo,
+    { background = false, bustCache = false } = {}
+  ) {
     if (this.destroyed) {
       return;
     }
@@ -403,9 +467,14 @@ export default class BannerCarousel extends Component {
     try {
       // Always fetch the full active list: route scoping happens locally (see
       // matchesRoute), so navigating between pages never waits on the network.
-      const response = await ajax(PRELOAD_ENDPOINT, {
-        data: { preload: "1" },
-      });
+      // A MessageBus nudge carries a cache-busting timestamp because the
+      // response's max-age may otherwise keep serving the pre-change payload
+      // from the browser's local cache; regular polls keep the conditional
+      // request path.
+      const data = bustCache
+        ? { preload: "1", t: Date.now() }
+        : { preload: "1" };
+      const response = await ajax(PRELOAD_ENDPOINT, { data });
       if (requestToken !== this.requestToken) {
         return;
       }
@@ -440,6 +509,7 @@ export default class BannerCarousel extends Component {
     this.clearTransition();
     this.currentIndex = preservedIndex >= 0 ? preservedIndex : 0;
     this.loading = false;
+    this.scheduleNextSlideWarm();
   }
 
   @action
@@ -451,7 +521,10 @@ export default class BannerCarousel extends Component {
       // This tab already renders the newest payload.
       return;
     }
-    this.requestBanners(this.router.currentRoute, { background: true });
+    this.requestBanners(this.router.currentRoute, {
+      background: true,
+      bustCache: true,
+    });
   }
 
   @action
@@ -494,6 +567,41 @@ export default class BannerCarousel extends Component {
     );
     this.currentIndex = preservedIndex >= 0 ? preservedIndex : 0;
     this.startAutoplay();
+    this.scheduleNextSlideWarm();
+  }
+
+  // Keeps the NEXT slide's image warm whenever the visible set or position
+  // changes, so autoplay transitions are always instant without speculatively
+  // downloading the whole deck. Skipped entirely for data-saver users.
+  scheduleNextSlideWarm() {
+    if (typeof window === "undefined" || this.destroyed) {
+      return;
+    }
+    const warm = () => {
+      if (this.destroyed) {
+        return;
+      }
+      const banners = this.visibleBanners;
+      if (banners.length < 2) {
+        return;
+      }
+      warmImageUrl(preferredImageUrl(banners[(this.currentIndex + 1) % banners.length]));
+    };
+    if (typeof window.requestIdleCallback === "function") {
+      window.requestIdleCallback(warm);
+    } else {
+      window.setTimeout(warm, 50);
+    }
+  }
+
+  @action
+  warmDotTarget(index) {
+    // Manual dot navigation can jump past the warmed next slide; hovering or
+    // pressing a dot warms its target so the jump is still instant.
+    const target = this.visibleBanners[index];
+    if (target) {
+      warmImageUrl(preferredImageUrl(target));
+    }
   }
 
   @action
@@ -641,6 +749,7 @@ export default class BannerCarousel extends Component {
     // reset progress line after manual navigation. startAutoplay() is a
     // no-op when rotation is paused, reduced, or a drag is in progress.
     this.startAutoplay();
+    this.scheduleNextSlideWarm();
   }
 
   clearTransition() {
@@ -840,6 +949,7 @@ export default class BannerCarousel extends Component {
     {{#if this.shouldRender}}
       <section
         class="dbc-banner-carousel
+          {{this.controlsPositionClass}}
           {{if this.autoplaying 'dbc-is-autoplaying'}}
           {{if this.userPaused 'dbc-is-user-paused'}}"
         role="region"
@@ -853,6 +963,8 @@ export default class BannerCarousel extends Component {
             {{this.animationSettingsClass}}
             {{this.copySettingsClass}}
             {{this.kenBurnsClass}}
+            {{this.parallaxClass}}
+            {{this.edgeShadowClass}}
             {{this.transitionClass}}
             {{if this.dragActive 'dbc-is-dragging'}}"
           style={{this.viewportStyle}}
@@ -949,6 +1061,8 @@ export default class BannerCarousel extends Component {
                     "discourse_banner_carousel.slide"
                     number=item.number
                   }}
+                  {{on "pointerenter" (fn this.warmDotTarget index)}}
+                  {{on "pointerdown" (fn this.warmDotTarget index)}}
                   {{on "click" (fn this.select index)}}
                 ><span
                     class="dbc-banner-carousel__dot-fill"

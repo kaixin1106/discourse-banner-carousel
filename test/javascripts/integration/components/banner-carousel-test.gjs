@@ -116,6 +116,10 @@ module("Integration | Component | BannerCarousel", function (hooks) {
     this.siteSettings.discourse_banner_carousel_copy_style = "bar";
     this.siteSettings.discourse_banner_carousel_copy_position = "bottom_left";
     this.siteSettings.discourse_banner_carousel_ken_burns = false;
+    this.siteSettings.discourse_banner_carousel_controls_position = "overlay";
+    this.siteSettings.discourse_banner_carousel_parallax = true;
+    this.siteSettings.discourse_banner_carousel_parallax_strength = 22;
+    this.siteSettings.discourse_banner_carousel_edge_shadow = true;
     this.owner.unregister("service:router");
     this.owner.register("service:router", RouterStub);
     this.router = this.owner.lookup("service:router");
@@ -1144,5 +1148,157 @@ module("Integration | Component | BannerCarousel", function (hooks) {
       .dom(".dbc-banner-carousel__layer.--under")
       .doesNotExist("canceling drops any pending gesture state");
     assert.dom(".dbc-banner-carousel__title").hasText("Home one");
+  });
+
+  test("applies zoom mode with a stationary previous banner", async function (assert) {
+    this.siteSettings.discourse_banner_carousel_animation_mode = "zoom";
+
+    await render(<template><BannerCarousel /></template>);
+    await waitFor(".dbc-banner-carousel");
+    await click(".dbc-banner-carousel__arrow:last-child");
+
+    assert
+      .dom(".dbc-banner-carousel__viewport")
+      .hasClass("dbc-animation-zoom");
+    assert.strictEqual(
+      getComputedStyle(find(".dbc-banner-carousel__layer.--incoming"))
+        .animationName,
+      "dbc-banner-zoom-in"
+    );
+    assert.strictEqual(
+      getComputedStyle(find(".dbc-banner-carousel__layer.--outgoing"))
+        .animationName,
+      "none",
+      "zoom mode keeps the outgoing banner stationary"
+    );
+  });
+
+  test("exposes the expo and back easing curves", async function (assert) {
+    this.siteSettings.discourse_banner_carousel_animation_easing = "expo";
+
+    await render(<template><BannerCarousel /></template>);
+    await waitFor(".dbc-banner-carousel");
+
+    assert.dom(".dbc-banner-carousel__viewport").hasClass("dbc-easing-expo");
+    assert.strictEqual(
+      getComputedStyle(find(".dbc-banner-carousel__viewport"))
+        .getPropertyValue("--dbc-animation-easing")
+        .trim(),
+      "cubic-bezier(0.19, 1, 0.22, 1)"
+    );
+
+    await clearRender();
+    this.siteSettings.discourse_banner_carousel_animation_easing = "back";
+    await render(<template><BannerCarousel /></template>);
+    await waitFor(".dbc-banner-carousel");
+
+    assert.dom(".dbc-banner-carousel__viewport").hasClass("dbc-easing-back");
+    assert.strictEqual(
+      getComputedStyle(find(".dbc-banner-carousel__viewport"))
+        .getPropertyValue("--dbc-animation-easing")
+        .trim(),
+      "cubic-bezier(0.34, 1.56, 0.64, 1)"
+    );
+  });
+
+  test("parallax and edge shadow decorate horizontal transitions only", async function (assert) {
+    await render(<template><BannerCarousel /></template>);
+    await waitFor(".dbc-banner-carousel");
+
+    const viewport = find(".dbc-banner-carousel__viewport");
+    assert.dom(viewport).hasClass("dbc-parallax").hasClass("dbc-edge-shadow");
+    assert.strictEqual(
+      getComputedStyle(viewport).getPropertyValue("--dbc-parallax").trim(),
+      "0.22"
+    );
+
+    await click(".dbc-banner-carousel__arrow:last-child");
+
+    assert.strictEqual(
+      getComputedStyle(
+        find(".dbc-banner-carousel__layer.--incoming .dbc-banner-carousel__image")
+      ).animationName,
+      "dbc-banner-parallax-in-odd",
+      "the incoming image lags behind its layer in overlay mode"
+    );
+    assert.strictEqual(
+      getComputedStyle(
+        find(".dbc-banner-carousel__layer.--outgoing .dbc-banner-carousel__image")
+      ).animationName,
+      "none",
+      "the stationary overlay outgoing image never drifts"
+    );
+    assert.notEqual(
+      getComputedStyle(find(".dbc-banner-carousel__layer.--incoming"))
+        .boxShadow,
+      "none",
+      "the travelling banner casts a depth shadow"
+    );
+
+    await clearRender();
+    this.siteSettings.discourse_banner_carousel_animation_mode = "fade";
+    await render(<template><BannerCarousel /></template>);
+    await waitFor(".dbc-banner-carousel");
+    await click(".dbc-banner-carousel__arrow:last-child");
+
+    assert.strictEqual(
+      getComputedStyle(
+        find(".dbc-banner-carousel__layer.--incoming .dbc-banner-carousel__image")
+      ).animationName,
+      "none",
+      "fade mode has no horizontal travel, so the image does not drift"
+    );
+    assert.strictEqual(
+      getComputedStyle(find(".dbc-banner-carousel__layer.--incoming"))
+        .boxShadow,
+      "none",
+      "fade mode casts no travel shadow"
+    );
+  });
+
+  test("clamps out-of-range and invalid parallax strengths", async function (assert) {
+    this.siteSettings.discourse_banner_carousel_parallax_strength = 999;
+
+    await render(<template><BannerCarousel /></template>);
+    await waitFor(".dbc-banner-carousel");
+    assert.strictEqual(
+      getComputedStyle(find(".dbc-banner-carousel__viewport"))
+        .getPropertyValue("--dbc-parallax")
+        .trim(),
+      "0.4"
+    );
+
+    await clearRender();
+    this.siteSettings.discourse_banner_carousel_parallax_strength = "bogus";
+    await render(<template><BannerCarousel /></template>);
+    await waitFor(".dbc-banner-carousel");
+    assert.strictEqual(
+      getComputedStyle(find(".dbc-banner-carousel__viewport"))
+        .getPropertyValue("--dbc-parallax")
+        .trim(),
+      "0.22"
+    );
+  });
+
+  test("places the controls via the position setting with a safe fallback", async function (assert) {
+    await render(<template><BannerCarousel /></template>);
+    await waitFor(".dbc-banner-carousel");
+    assert
+      .dom(".dbc-banner-carousel")
+      .hasClass("dbc-controls-overlay");
+
+    await clearRender();
+    this.siteSettings.discourse_banner_carousel_controls_position = "below";
+    await render(<template><BannerCarousel /></template>);
+    await waitFor(".dbc-banner-carousel");
+    assert.dom(".dbc-banner-carousel").hasClass("dbc-controls-below");
+
+    await clearRender();
+    this.siteSettings.discourse_banner_carousel_controls_position = "bogus";
+    await render(<template><BannerCarousel /></template>);
+    await waitFor(".dbc-banner-carousel");
+    assert
+      .dom(".dbc-banner-carousel")
+      .hasClass("dbc-controls-overlay", "bogus values fall back to overlay");
   });
 });

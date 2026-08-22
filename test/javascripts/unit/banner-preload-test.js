@@ -8,6 +8,7 @@ import {
   routeScopeFromLocation,
   takePreloadedBanners,
   visibleImageUrls,
+  warmImageUrl,
   whenPreloadListReady,
 } from "discourse/plugins/discourse-banner-carousel/discourse/lib/banner-preload";
 
@@ -103,13 +104,13 @@ module("Unit | BannerCarousel | banner-preload", function (hooks) {
 
     assert.deepEqual(
       this.imageUrls,
-      ["/img/home.jpg", "/img/discovery.jpg", "/img/all.jpg"],
-      "homepage entry preloads home + discovery + all scope banners, desktop variant only; topic and placeholder banners are skipped"
+      ["/img/home.jpg", "/img/discovery.jpg"],
+      "the entry slide warms at high priority and only the NEXT slide follows; topic and later banners load lazily"
     );
     assert.deepEqual(
       this.priorities,
       ["high", undefined],
-      "the first visible slide warms at high priority, later slides lazily"
+      "the first visible slide warms at high priority, the next one lazily"
     );
     assert.deepEqual(
       takePreloadedBanners().map((banner) => banner.id),
@@ -117,6 +118,49 @@ module("Unit | BannerCarousel | banner-preload", function (hooks) {
       "the full list is still cached for the carousel's local filtering"
     );
     assert.strictEqual(takePreloadedBanners(), null);
+  });
+
+  test("skips speculative warm-up entirely for data-saver users", async function (assert) {
+    const originalConnection = navigator.connection;
+    Object.defineProperty(navigator, "connection", {
+      configurable: true,
+      value: { saveData: true },
+    });
+
+    try {
+      pretender.get("/banner-carousel/banners.json", () =>
+        response({ banners: SCOPED_BANNERS })
+      );
+
+      await preloadBannerImages();
+
+      assert.deepEqual(
+        this.imageUrls,
+        [],
+        "saveData users download images only when a slide actually renders"
+      );
+    } finally {
+      if (originalConnection === undefined) {
+        delete navigator.connection;
+      } else {
+        Object.defineProperty(navigator, "connection", {
+          configurable: true,
+          value: originalConnection,
+        });
+      }
+    }
+  });
+
+  test("warmImageUrl fetches each URL once and ignores empty input", async function (assert) {
+    await warmImageUrl("/img/warm.jpg");
+    await warmImageUrl("/img/warm.jpg");
+    await warmImageUrl(undefined);
+
+    assert.deepEqual(
+      this.imageUrls,
+      ["/img/warm.jpg"],
+      "repeat warm calls collapse into a single fetch"
+    );
   });
 
   test("mobile viewports warm the mobile variant, falling back to desktop", async function (assert) {

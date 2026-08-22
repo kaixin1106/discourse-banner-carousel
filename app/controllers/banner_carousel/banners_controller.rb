@@ -15,12 +15,13 @@ module BannerCarousel
       payload = PublicBannerCache.payload
       banners = Array(payload[:banners])
       # Weak validator: the digest covers the full active list while the
-      # response body may be a route-filtered slice of it. `no-cache` keeps the
-      # body cached but forces a revalidation, so background refreshes in open
-      # tabs collapse into empty 304 responses.
+      # response body may be a route-filtered slice of it. The short max-age
+      # lets open tabs serve the payload from local memory without even a
+      # conditional request; live changes arrive out-of-band via MessageBus,
+      # whose handler revalidates with a cache-busting parameter.
       etag = %(W/"#{payload[:digest]}")
       response.headers["ETag"] = etag
-      response.headers["Cache-Control"] = "private, no-cache"
+      response.headers["Cache-Control"] = "private, max-age=120"
 
       # if_none_match is nil when the header is absent (mini-profiler masks
       # this in development by blanking the header), so the nil-safe accessor

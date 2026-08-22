@@ -34,3 +34,22 @@ discourse_banner_carousel:
     default: false
     client: true
     type: bool
+  discourse_banner_carousel_controls_position:
+    default: "overlay"
+    client: true
+    type: enum
+    enum: "BannerCarousel::ControlsPositionSetting"
+  discourse_banner_carousel_parallax:
+    default: true
+    client: true
+    type: bool
+  discourse_banner_carousel_parallax_strength:
+    default: 22
+    client: true
+    type: integer
+    min: 5
+    max: 40
+  discourse_banner_carousel_edge_shadow:
+    default: true
+    client: true
+    type: bool

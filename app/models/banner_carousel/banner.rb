@@ -37,6 +37,7 @@ module BannerCarousel
     before_validation :normalize_urls
     after_save :sync_upload_references, if: :saved_change_to_upload_sources?
     after_commit :invalidate_public_payload_cache
+    after_commit :ensure_image_variants, if: :saved_change_to_upload_sources?
 
     scope :ordered, -> { order(position: :asc, id: :asc) }
     scope :enabled_now, -> {
@@ -146,6 +147,22 @@ module BannerCarousel
       end
 
       UrlHelper.cook_url(upload_record.url, secure: upload_record.secure?)
+    end
+
+    # "…960w, …1920w" srcset for the device's backing upload, or nil when no
+    # variants exist (small originals, external URLs, or failed generation).
+    # Widths are declared so the browser can pick the smallest sufficient one.
+    def variant_srcset(mobile: false)
+      record = mobile ? mobile_upload : upload
+      return if record.blank?
+
+      variants = ImageVariants.variants_for(record)
+      return if variants.blank?
+
+      variants
+        .sort_by { |width, _| width }
+        .map { |width, url| "#{UrlHelper.cook_url(url, secure: false)} #{width}w" }
+        .join(", ")
     end
 
     def publicly_publishable?(upload_cache = {})
@@ -283,6 +300,12 @@ module BannerCarousel
 
     def invalidate_public_payload_cache
       PublicBannerCache.invalidate
+    end
+
+    # Runs on commit so transactional test fixtures and rolled-back saves
+    # never trigger image work. Generation itself is idempotent and cached.
+    def ensure_image_variants
+      [upload, mobile_upload].each { |record| ImageVariants.variants_for(record) }
     end
 
     def referenced_uploads(upload_cache = {})

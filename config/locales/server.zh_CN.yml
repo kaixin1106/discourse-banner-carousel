@@ -1,12 +1,16 @@
 zh_CN:
   site_settings:
-    discourse_banner_carousel_animation_mode: "切换横幅时使用的动画模式。覆盖：新图覆盖旧图；滑动：新旧图片同步移动。"
+    discourse_banner_carousel_animation_mode: "切换横幅时使用的动画模式。覆盖：新图覆盖旧图；滑动：新旧图片同步移动；淡入淡出：新图直接溶解显现；缩放淡化：溶解时伴随轻微放大，更具电影感。"
     discourse_banner_carousel_animation_easing: "横幅切换动画使用的速度曲线。"
     discourse_banner_carousel_autoplay_interval: "每张横幅展示的时长（单位：秒），超过该时间后自动切换到下一张。"
     discourse_banner_carousel_animation_duration: "横幅切换动画的时长（单位：毫秒）。"
     discourse_banner_carousel_copy_style: "横幅标题与副标题的呈现方式。色条：显示在图片下方的实色条内；渐变遮罩：以渐变形式叠加在图片上。"
     discourse_banner_carousel_copy_position: "横幅标题与副标题在横幅上的位置。"
     discourse_banner_carousel_ken_burns: "展示期间缓慢放大横幅图片，营造细腻的电影感效果。"
+    discourse_banner_carousel_controls_position: "轮播控件的摆放方式。叠加：以磨砂胶囊悬浮在图片右下角，箭头悬停时才显现；下方：保留横幅下方的控件条带。"
+    discourse_banner_carousel_parallax: "滑动切换时让图片滞后于所在图层，前景与背景以不同速度移动，从而产生纵深感。"
+    discourse_banner_carousel_parallax_strength: "图片相对图层滞后的幅度（按图层宽度的百分比计算）。数值越大纵深越强，但画面放大也越明显。"
+    discourse_banner_carousel_edge_shadow: "切换时让移动中的横幅向下方横幅投射柔和的方向性阴影，增强层叠感。"
   discourse_banner_carousel:
     title: "横幅轮播"
     errors:

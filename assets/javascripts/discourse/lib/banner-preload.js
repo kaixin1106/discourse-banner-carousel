@@ -85,6 +85,32 @@ function deviceImageUrl(banner, mobileViewport) {
   return banner.image_url || banner.mobile_image_url;
 }
 
+// The device-appropriate image URL for a banner, shared by the boot preload
+// and the carousel's runtime warm-up so both always fetch the same asset.
+export function preferredImageUrl(banner) {
+  return deviceImageUrl(banner, isMobileViewport());
+}
+
+// Users asking the browser to save data get no speculative warm-up at all;
+// images load only when their slide actually renders.
+export function dataSaverActive() {
+  return (
+    typeof navigator !== "undefined" && !!navigator.connection?.saveData
+  );
+}
+
+const warmedUrls = new Set();
+
+// Fetches an image once per browser session; repeat calls (boot preload,
+// rotation warm-up, dot hover) collapse into the first one.
+export function warmImageUrl(url, { priority } = {}) {
+  if (!url || warmedUrls.has(url) || dataSaverActive()) {
+    return Promise.resolve();
+  }
+  warmedUrls.add(url);
+  return preloadImage(url, { priority });
+}
+
 // Mirrors the carousel's matchesRoute() so the warm-up only downloads images
 // that can appear on the entry page.
 export function visibleImageUrls(banners, routeScope, mobileViewport) {
@@ -118,13 +144,14 @@ async function preloadImages(banners) {
   }
 
   // Above the fold: the first slide should not wait behind boot traffic.
-  await preloadImage(urls[0], { priority: "high" });
-  // Remaining slides arrive from cache when rotation reaches them; warming
-  // them one at a time while idle keeps the network free right after load.
-  for (const url of urls.slice(1)) {
-    await nextIdleTick();
-    await preloadImage(url);
-  }
+  await warmImageUrl(urls[0], { priority: "high" });
+  // Only the NEXT slide is warmed during idle time. Autoplay always advances
+  // to the next slide, so transitions stay instant, while visitors who never
+  // rotate past slide two never download the remaining assets. Anything
+  // further is warmed lazily by the carousel (rotation, dot hover) and then
+  // cached for the rest of the session.
+  await nextIdleTick();
+  await warmImageUrl(urls[1]);
 }
 
 export function preloadBannerImages() {
@@ -178,4 +205,5 @@ export function resetBannerPreload() {
   cachedBanners = null;
   preloadPromise = null;
   preloadListPromise = null;
+  warmedUrls.clear();
 }

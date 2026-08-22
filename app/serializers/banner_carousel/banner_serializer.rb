@@ -6,9 +6,11 @@ module BannerCarousel
                :title,
                :subtitle,
                :image_url,
+               :image_srcset,
                :image_width,
                :image_height,
                :mobile_image_url,
+               :mobile_image_srcset,
                :mobile_image_width,
                :mobile_image_height,
                :target_url,
@@ -18,6 +20,13 @@ module BannerCarousel
 
     def image_url
       object.display_image_url
+    end
+
+    # Downscaled variant URLs with width descriptors; nil when the backing
+    # upload has no variants (small originals, external URLs, failed
+    # generation) and the plain image_url should be used as-is.
+    def image_srcset
+      object.variant_srcset(mobile: false)
     end
 
     # Intrinsic dimensions let the browser reserve the right box before the
@@ -32,6 +41,10 @@ module BannerCarousel
 
     def mobile_image_url
       object.display_image_url(mobile: true)
+    end
+
+    def mobile_image_srcset
+      object.variant_srcset(mobile: true)
     end
 
     def mobile_image_width

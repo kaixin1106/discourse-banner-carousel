@@ -17,6 +17,7 @@ en:
         overlay: "Overlay"
         slide: "Slide"
         fade: "Fade"
+        zoom: "Zoom fade"
         none: "None"
       copy_styles:
         bar: "Solid bar"
@@ -25,10 +26,15 @@ en:
         bottom_left: "Bottom left"
         center: "Center"
         bottom_center: "Bottom center"
+      controls_positions:
+        overlay: "Overlaid on the image"
+        below: "Strip below the banner"
       animation_easings:
         gentle: "Gentle"
         smooth: "Smooth"
         snappy: "Snappy"
+        expo: "Expo"
+        back: "Overshoot"
         linear: "Linear"
       admin:
         title: "Banner carousel"

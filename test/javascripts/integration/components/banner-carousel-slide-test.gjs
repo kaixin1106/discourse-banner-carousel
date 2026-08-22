@@ -2,7 +2,9 @@ import { hash } from "@ember/helper";
 import { render } from "@ember/test-helpers";
 import { module, test } from "qunit";
 import { setupRenderingTest } from "discourse/tests/helpers/component-test";
-import BannerCarouselSlide from "discourse/plugins/discourse-banner-carousel/discourse/components/banner-carousel-slide";
+import BannerCarouselSlide, {
+  IMAGE_SIZES,
+} from "discourse/plugins/discourse-banner-carousel/discourse/components/banner-carousel-slide";
 
 module("Integration | Component | BannerCarouselSlide", function (hooks) {
   setupRenderingTest(hooks);
@@ -30,6 +32,55 @@ module("Integration | Component | BannerCarouselSlide", function (hooks) {
     assert
       .dom(".dbc-banner-carousel__slide source")
       .hasAttribute("srcset", "https://cdn.example.test/mobile.png");
+  });
+
+  test("exposes generated variants through srcset and layout sizes", async function (assert) {
+    await render(
+      <template>
+        <BannerCarouselSlide
+          @banner={{hash
+            image_url="https://cdn.example.test/desktop.webp"
+            image_srcset="https://cdn.example.test/960w.webp 960w, https://cdn.example.test/1920w.webp 1920w"
+            mobile_image_url="https://cdn.example.test/mobile.webp"
+            mobile_image_srcset="https://cdn.example.test/mobile-960w.webp 960w"
+          }}
+          @number={{1}}
+          @total={{1}}
+        />
+      </template>
+    );
+
+    assert
+      .dom(".dbc-banner-carousel__image")
+      .hasAttribute(
+        "srcset",
+        "https://cdn.example.test/960w.webp 960w, https://cdn.example.test/1920w.webp 1920w",
+      )
+      .hasAttribute("sizes", IMAGE_SIZES);
+    assert
+      .dom(".dbc-banner-carousel__slide source")
+      .hasAttribute(
+        "srcset",
+        "https://cdn.example.test/mobile-960w.webp 960w",
+      )
+      .hasAttribute("sizes", IMAGE_SIZES);
+  });
+
+  test("omits srcset and sizes when no variants exist", async function (assert) {
+    await render(
+      <template>
+        <BannerCarouselSlide
+          @banner={{hash image_url="https://cdn.example.test/original.png"}}
+          @number={{1}}
+          @total={{1}}
+        />
+      </template>
+    );
+
+    assert
+      .dom(".dbc-banner-carousel__image")
+      .doesNotHaveAttribute("srcset")
+      .doesNotHaveAttribute("sizes");
   });
 
   test("passes intrinsic dimensions through to the image", async function (assert) {

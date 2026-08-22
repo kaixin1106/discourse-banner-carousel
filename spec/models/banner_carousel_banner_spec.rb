@@ -259,6 +259,73 @@ RSpec.describe BannerCarousel::Banner do
     end
   end
 
+  describe "#variant_srcset" do
+    def wide_upload(width, variant_urls = {})
+      upload = Fabricate(:upload)
+      upload.update_columns(width: width, height: width / 2)
+      variant_urls.each do |variant_width, url|
+        OptimizedImage.stubs(:create_for).with(upload, variant_width).returns(url)
+      end
+      upload
+    end
+
+    it "lists generated variants smallest-first with width descriptors" do
+      upload =
+        wide_upload(
+          4000,
+          960 => "/uploads/default/optimized/x_960.webp",
+          1920 => "/uploads/default/optimized/x_1920.webp",
+        )
+      banner = build_banner(image_url: nil, upload_id: upload.id)
+      banner.save!
+
+      srcset = banner.variant_srcset(mobile: false)
+
+      expect(srcset).to include("/uploads/default/optimized/x_960.webp 960w")
+      expect(srcset).to include("/uploads/default/optimized/x_1920.webp 1920w")
+      expect(srcset.split(",").first).to include("960w")
+    end
+
+    it "never upscales an original narrower than the smallest variant" do
+      upload = wide_upload(800)
+      OptimizedImage.expects(:create_for).never
+
+      banner = build_banner(image_url: nil, upload_id: upload.id)
+      banner.save!
+
+      expect(banner.variant_srcset).to be_nil
+    end
+
+    it "falls back to nil for external image URLs" do
+      banner = build_banner(image_url: "https://cdn.example.test/banner.png")
+      banner.save!
+
+      expect(banner.variant_srcset).to be_nil
+    end
+
+    it "resolves the mobile backing upload independently" do
+      desktop = wide_upload(800)
+      mobile =
+        wide_upload(
+          4000,
+          960 => "/uploads/default/optimized/m_960.webp",
+          1920 => "/uploads/default/optimized/m_1920.webp",
+        )
+      banner =
+        build_banner(
+          image_url: nil,
+          upload_id: desktop.id,
+          mobile_upload_id: mobile.id,
+        )
+      banner.save!
+
+      expect(banner.variant_srcset(mobile: false)).to be_nil
+      expect(banner.variant_srcset(mobile: true)).to include(
+        "/uploads/default/optimized/m_960.webp 960w",
+      )
+    end
+  end
+
   describe ".enabled_now" do
     it "filters disabled and out-of-window banners" do
       visible = described_class.create!(build_banner.attributes)

@@ -59,6 +59,10 @@ html.desktop-view body.has-sidebar-page .dbc-banner-carousel {
   --dbc-animation-easing: cubic-bezier(0.22, 0.61, 0.36, 1);
   --dbc-incoming-start: 100%;
   --dbc-outgoing-end: -100%;
+  // Parallax depth: how far the slide's image lags behind its own layer,
+  // expressed as a fraction of the layer width. The same value drives the
+  // matching overscan zoom so the image never reveals its edges.
+  --dbc-parallax: 0.22;
   background: var(--dbc-surface);
   color: var(--dbc-text);
   display: grid;
@@ -115,6 +119,47 @@ html.desktop-view body.has-sidebar-page .dbc-banner-carousel {
   transition: transform 200ms cubic-bezier(0.22, 0.61, 0.36, 1);
 }
 
+// Depth cue: while a banner travels horizontally it casts a soft directional
+// shadow onto whatever sits beneath it, so the moving layer reads as lifted
+// rather than as a flat sheet sliding across another flat sheet. The side
+// follows the travel direction: forward motion enters from the right, so its
+// leading (left) edge throws the shadow leftward. Fade and zoom have no
+// horizontal motion and never receive one.
+.dbc-banner-carousel__viewport.dbc-edge-shadow {
+  &.dbc-animation-overlay.dbc-transition-odd.dbc-is-forward
+    .dbc-banner-carousel__layer.--incoming,
+  &.dbc-animation-overlay.dbc-transition-even.dbc-is-forward
+    .dbc-banner-carousel__layer.--incoming,
+  &.dbc-animation-slide.dbc-transition-odd.dbc-is-forward
+    .dbc-banner-carousel__layer.--incoming,
+  &.dbc-animation-slide.dbc-transition-even.dbc-is-forward
+    .dbc-banner-carousel__layer.--incoming {
+    box-shadow: -20px 0 40px rgba(0, 0, 0, 0.15);
+  }
+
+  &.dbc-animation-overlay.dbc-transition-odd.dbc-is-backward
+    .dbc-banner-carousel__layer.--incoming,
+  &.dbc-animation-overlay.dbc-transition-even.dbc-is-backward
+    .dbc-banner-carousel__layer.--incoming,
+  &.dbc-animation-slide.dbc-transition-odd.dbc-is-backward
+    .dbc-banner-carousel__layer.--incoming,
+  &.dbc-animation-slide.dbc-transition-even.dbc-is-backward
+    .dbc-banner-carousel__layer.--incoming {
+    box-shadow: 20px 0 40px rgba(0, 0, 0, 0.15);
+  }
+
+  // A dragged banner floats above its target from the first pixel of travel,
+  // and keeps the floating look through the spring-back settle instead of
+  // dropping the shadow mid-gesture. Both sides cast because a live gesture
+  // can move either way.
+  &.dbc-is-dragging .dbc-banner-carousel__layer.--incoming,
+  &.dbc-is-settling .dbc-banner-carousel__layer.--incoming {
+    box-shadow:
+      -20px 0 40px rgba(0, 0, 0, 0.15),
+      20px 0 40px rgba(0, 0, 0, 0.15);
+  }
+}
+
 .dbc-banner-carousel__link {
   color: inherit;
   display: block;
@@ -138,6 +183,18 @@ html.desktop-view body.has-sidebar-page .dbc-banner-carousel {
 
 .dbc-banner-carousel__viewport.dbc-easing-snappy {
   --dbc-animation-easing: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+// Expo: an aggressive deceleration that glides into place; reads as confident
+// and modern without overshooting.
+.dbc-banner-carousel__viewport.dbc-easing-expo {
+  --dbc-animation-easing: cubic-bezier(0.19, 1, 0.22, 1);
+}
+
+// Back: a slight overshoot past the resting point before settling; playful,
+// best paired with short distances and quick durations.
+.dbc-banner-carousel__viewport.dbc-easing-back {
+  --dbc-animation-easing: cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
 .dbc-banner-carousel__viewport.dbc-easing-linear {
@@ -195,6 +252,30 @@ html.desktop-view body.has-sidebar-page .dbc-banner-carousel {
 
   to {
     opacity: 1;
+  }
+}
+
+// Zoom mode: the incoming banner dissolves in while easing from a slight
+// enlargement down to its resting scale, over the stationary previous banner.
+// The zoom reads as depth rather than travel, which pairs cleanly with the
+// Ken Burns zoom running on the image itself (layer and image animate
+// independently).
+.dbc-banner-carousel__viewport.dbc-animation-zoom.dbc-transition-odd
+  .dbc-banner-carousel__layer.--incoming,
+.dbc-banner-carousel__viewport.dbc-animation-zoom.dbc-transition-even
+  .dbc-banner-carousel__layer.--incoming {
+  animation-name: dbc-banner-zoom-in;
+}
+
+@keyframes dbc-banner-zoom-in {
+  from {
+    opacity: 0;
+    transform: scale(1.06);
+  }
+
+  to {
+    opacity: 1;
+    transform: scale(1);
   }
 }
 
@@ -387,6 +468,162 @@ html.desktop-view body.has-sidebar-page .dbc-banner-carousel {
   }
 }
 
+// Parallax slide depth: while a banner travels horizontally its image lags
+// behind its own layer by --dbc-parallax, so foreground and background move
+// at different speeds instead of one rigid rectangle. The lagging edge would
+// otherwise expose the frame, so the same fraction drives an overscan zoom
+// whose transform origin sits on the trailing side; at every point of the
+// travel the zoomed picture still covers its frame exactly. These rules are
+// declared after Ken Burns so that, when both features are on, the parallax
+// motion wins on the travelling layers and Ken Burns restarts cleanly on the
+// settled banner.
+//
+// Incoming images drift against --dbc-incoming-start; outgoing images only
+// exist as moving layers in slide mode, so they drift against
+// --dbc-outgoing-end there. Overlay keeps its outgoing banner stationary and
+// untouched.
+.dbc-banner-carousel__viewport.dbc-parallax.dbc-animation-overlay.dbc-transition-odd
+  .dbc-banner-carousel__layer.--incoming
+  .dbc-banner-carousel__image,
+.dbc-banner-carousel__viewport.dbc-parallax.dbc-animation-overlay.dbc-transition-even
+  .dbc-banner-carousel__layer.--incoming
+  .dbc-banner-carousel__image,
+.dbc-banner-carousel__viewport.dbc-parallax.dbc-animation-slide.dbc-transition-odd
+  .dbc-banner-carousel__layer.--incoming
+  .dbc-banner-carousel__image,
+.dbc-banner-carousel__viewport.dbc-parallax.dbc-animation-slide.dbc-transition-even
+  .dbc-banner-carousel__layer.--incoming
+  .dbc-banner-carousel__image,
+.dbc-banner-carousel__viewport.dbc-parallax.dbc-animation-slide.dbc-transition-odd
+  .dbc-banner-carousel__layer.--outgoing
+  .dbc-banner-carousel__image,
+.dbc-banner-carousel__viewport.dbc-parallax.dbc-animation-slide.dbc-transition-even
+  .dbc-banner-carousel__layer.--outgoing
+  .dbc-banner-carousel__image {
+  animation-duration: var(--dbc-animation-duration);
+  animation-fill-mode: both;
+  animation-timing-function: var(--dbc-animation-easing);
+  backface-visibility: hidden;
+  will-change: transform;
+}
+
+.dbc-banner-carousel__viewport.dbc-parallax.dbc-animation-overlay.dbc-transition-odd
+  .dbc-banner-carousel__layer.--incoming
+  .dbc-banner-carousel__image,
+.dbc-banner-carousel__viewport.dbc-parallax.dbc-animation-slide.dbc-transition-odd
+  .dbc-banner-carousel__layer.--incoming
+  .dbc-banner-carousel__image {
+  animation-name: dbc-banner-parallax-in-odd;
+}
+
+.dbc-banner-carousel__viewport.dbc-parallax.dbc-animation-overlay.dbc-transition-even
+  .dbc-banner-carousel__layer.--incoming
+  .dbc-banner-carousel__image,
+.dbc-banner-carousel__viewport.dbc-parallax.dbc-animation-slide.dbc-transition-even
+  .dbc-banner-carousel__layer.--incoming
+  .dbc-banner-carousel__image {
+  animation-name: dbc-banner-parallax-in-even;
+}
+
+.dbc-banner-carousel__viewport.dbc-parallax.dbc-animation-slide.dbc-transition-odd
+  .dbc-banner-carousel__layer.--outgoing
+  .dbc-banner-carousel__image {
+  animation-name: dbc-banner-parallax-out-odd;
+}
+
+.dbc-banner-carousel__viewport.dbc-parallax.dbc-animation-slide.dbc-transition-even
+  .dbc-banner-carousel__layer.--outgoing
+  .dbc-banner-carousel__image {
+  animation-name: dbc-banner-parallax-out-even;
+}
+
+// The origin sits on the side the image drifts AWAY from, so the overscan
+// always covers the opening gap: forward motion shifts the incoming image
+// leftwards inside its frame (origin left), backward motion mirrors it.
+.dbc-banner-carousel__viewport.dbc-parallax.dbc-is-forward
+  .dbc-banner-carousel__layer.--incoming
+  .dbc-banner-carousel__image {
+  transform-origin: left center;
+}
+
+.dbc-banner-carousel__viewport.dbc-parallax.dbc-is-backward
+  .dbc-banner-carousel__layer.--incoming
+  .dbc-banner-carousel__image {
+  transform-origin: right center;
+}
+
+.dbc-banner-carousel__viewport.dbc-parallax.dbc-is-forward
+  .dbc-banner-carousel__layer.--outgoing
+  .dbc-banner-carousel__image {
+  transform-origin: right center;
+}
+
+.dbc-banner-carousel__viewport.dbc-parallax.dbc-is-backward
+  .dbc-banner-carousel__layer.--outgoing
+  .dbc-banner-carousel__image {
+  transform-origin: left center;
+}
+
+@keyframes dbc-banner-parallax-in-odd {
+  from {
+    transform: translate3d(
+        calc(var(--dbc-incoming-start) * var(--dbc-parallax) * -1),
+        0,
+        0
+      )
+      scale(calc(1 + var(--dbc-parallax)));
+  }
+
+  to {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes dbc-banner-parallax-in-even {
+  from {
+    transform: translate3d(
+        calc(var(--dbc-incoming-start) * var(--dbc-parallax) * -1),
+        0,
+        0
+      )
+      scale(calc(1 + var(--dbc-parallax)));
+  }
+
+  to {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes dbc-banner-parallax-out-odd {
+  from {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+
+  to {
+    transform: translate3d(
+        calc(var(--dbc-outgoing-end) * var(--dbc-parallax) * -1),
+        0,
+        0
+      )
+      scale(calc(1 + var(--dbc-parallax)));
+  }
+}
+
+@keyframes dbc-banner-parallax-out-even {
+  from {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+
+  to {
+    transform: translate3d(
+        calc(var(--dbc-outgoing-end) * var(--dbc-parallax) * -1),
+        0,
+        0
+      )
+      scale(calc(1 + var(--dbc-parallax)));
+  }
+}
+
 .dbc-banner-carousel__controls {
   align-items: center;
   display: flex;
@@ -454,6 +691,10 @@ html.desktop-view body.has-sidebar-page .dbc-banner-carousel {
 // brings the plain dot back.
 .dbc-is-autoplaying .dbc-banner-carousel__dot.dbc-is-active::before {
   opacity: 0;
+  // Squeeze towards the left edge while handing off to the progress track,
+  // matching the direction the progress fill grows in.
+  transform: scaleX(0.55);
+  transform-origin: left center;
 }
 
 // The replacement line: a short fully-rounded pill centered where the dot
@@ -464,7 +705,13 @@ html.desktop-view body.has-sidebar-page .dbc-banner-carousel {
   opacity: 0;
   pointer-events: none;
   position: absolute;
-  transition: opacity 150ms ease;
+  // Hidden state mirrors the idle pill's handoff squeeze, so the swap
+  // between dot and progress track reads as one continuous little motion.
+  transform: translate(-50%, -50%) scaleX(0.85);
+  transform-origin: left center;
+  transition:
+    opacity 150ms ease,
+    transform 150ms ease;
 }
 
 .dbc-banner-carousel__dot-fill::after {
@@ -506,9 +753,135 @@ html.desktop-view body.has-sidebar-page .dbc-banner-carousel {
   }
 }
 
+// Overlaid controls: instead of a permanent strip below the banner, the
+// controls float on the image itself as a frosted dark pill anchored to the
+// bottom-right corner. The section is the containing block (it is already
+// position: relative), so the controls leave the document flow and no longer
+// add height of their own. Glass recipe: heavy blur plus saturation lifts
+// colors bleeding through from the artwork, a translucent charcoal fill keeps
+// contrast stable on any image, the inset top hairline fakes a lit upper rim,
+// and the two outer layers float the pill above bright backgrounds.
+.dbc-banner-carousel.dbc-controls-overlay .dbc-banner-carousel__controls {
+  backdrop-filter: blur(18px) saturate(170%);
+  -webkit-backdrop-filter: blur(18px) saturate(170%);
+  background: rgba(15, 18, 24, 0.48);
+  border-radius: 999px;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.09),
+    0 10px 28px rgba(0, 0, 0, 0.3),
+    0 2px 8px rgba(0, 0, 0, 0.18);
+  color: #fff;
+  gap: 0.25rem;
+  inset: auto 0.75rem 0.7rem auto;
+  max-width: calc(100% - 1.5rem);
+  // Uniform padding keeps the end buttons' hover circles concentric with the
+  // capsule's rounded ends (same 0.28rem breathing room on every side).
+  padding: 0.28rem;
+  position: absolute;
+  z-index: 2;
+}
+
+.dbc-banner-carousel.dbc-controls-overlay {
+  // Ghost icon buttons: Discourse's default .btn chrome (solid light fill,
+  // 6px corners, dark text) fights the dark glass, so it is stripped here and
+  // replaced with quiet circular buttons that light up on interaction.
+  .dbc-banner-carousel__arrow,
+  .dbc-banner-carousel__autoplay {
+    appearance: none;
+    background: transparent;
+    border: 0;
+    border-radius: 999px;
+    box-shadow: none;
+    color: rgba(255, 255, 255, 0.88);
+    height: 1.9rem;
+    min-height: 1.9rem;
+    min-width: 1.9rem;
+    padding: 0;
+    text-shadow: none;
+    transition:
+      background-color 180ms ease,
+      color 180ms ease,
+      transform 120ms ease;
+    width: 1.9rem;
+
+    &:hover {
+      background: rgba(255, 255, 255, 0.16);
+      color: #fff;
+    }
+
+    &:active {
+      transform: scale(0.88);
+    }
+
+    &:focus-visible {
+      box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.65);
+      outline: none;
+    }
+  }
+
+  .dbc-banner-carousel__dots {
+    gap: 0.05rem;
+    margin-inline: 0.05rem;
+    scrollbar-width: none;
+
+    &::-webkit-scrollbar {
+      display: none;
+    }
+  }
+
+  // Tight dot boxes keep the visual rhythm even against the circular
+  // buttons; the marks inside carry the state.
+  .dbc-banner-carousel__dot {
+    flex: 0 0 1.1rem;
+    height: 1.1rem;
+    width: 1.1rem;
+
+    &::before {
+      background: rgba(255, 255, 255, 0.38);
+      height: 0.45rem;
+      transition:
+        background-color 150ms ease,
+        opacity 150ms ease,
+        transform 150ms ease;
+      width: 0.45rem;
+    }
+
+    &:hover::before {
+      background: rgba(255, 255, 255, 0.75);
+    }
+
+    // The active mark stretches into a pill so position reads at a glance.
+    &.dbc-is-active::before {
+      background: #fff;
+      border-radius: 999px;
+      transform: none;
+      width: 1.15rem;
+    }
+  }
+
+  // While autoplay runs the active pill becomes the progress track. Track and
+  // idle pill share the exact same geometry, so the swap between the two
+  // states is a calm color crossfade with no shape change; the accent fill
+  // inside keeps the theme accent for legibility.
+  .dbc-is-autoplaying
+    .dbc-banner-carousel__dot.dbc-is-active
+    .dbc-banner-carousel__dot-fill {
+    background: rgba(255, 255, 255, 0.28);
+    height: 0.45rem;
+    width: 1.15rem;
+  }
+}
+
 @include viewport.until(md) {
   .dbc-banner-carousel__copy {
     padding: 0.5rem 0.7rem;
+  }
+
+  // Narrow screens drop the overlaid arrows entirely: swiping is the primary
+  // gesture there, and the freed width keeps the pill readable next to copy.
+  .dbc-banner-carousel.dbc-controls-overlay .dbc-banner-carousel__arrow {
+    display: none;
   }
 }
 
@@ -529,6 +902,17 @@ html.desktop-view body.has-sidebar-page .dbc-banner-carousel {
 
   .dbc-banner-carousel__dot-fill {
     display: none;
+  }
+
+  // The overlay controls' hover tint, press scale and focus ring transitions
+  // are decorative motion; drop them for reduced-motion users.
+  .dbc-banner-carousel.dbc-controls-overlay .dbc-banner-carousel__arrow,
+  .dbc-banner-carousel.dbc-controls-overlay .dbc-banner-carousel__autoplay {
+    transition: none;
+
+    &:active {
+      transform: none;
+    }
   }
 }
 
