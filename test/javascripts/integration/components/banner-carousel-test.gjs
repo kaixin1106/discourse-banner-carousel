@@ -1049,6 +1049,10 @@ module("Integration | Component | BannerCarousel", function (hooks) {
   });
 
   test("a horizontal touch swipe commits to the next banner", async function (assert) {
+    // Even with an overshooting site-wide curve configured, the release
+    // settle must land on its own plain smooth ease.
+    this.siteSettings.discourse_banner_carousel_animation_easing = "back";
+
     await render(<template><BannerCarousel /></template>);
     await waitFor(".dbc-banner-carousel");
     const viewport = find(".dbc-banner-carousel__viewport");
@@ -1072,6 +1076,12 @@ module("Integration | Component | BannerCarousel", function (hooks) {
       .dom(viewport)
       .hasClass("dbc-is-dragging", "an active drag marks the viewport");
     assert
+      .dom(viewport)
+      .hasClass(
+        "dbc-is-forward",
+        "the drag marks its direction for the directional shadow"
+      );
+    assert
       .dom(".dbc-banner-carousel__layer.--under")
       .exists("the swipe target waits underneath the dragged banner");
     assert
@@ -1091,6 +1101,12 @@ module("Integration | Component | BannerCarousel", function (hooks) {
       .dom(viewport)
       .doesNotHaveClass("dbc-is-dragging")
       .hasClass("dbc-is-settling", "the release animates towards the target");
+    assert.strictEqual(
+      window.getComputedStyle(find(".dbc-banner-carousel__layer.--incoming"))
+        .transitionTimingFunction,
+      "cubic-bezier(0.215, 0.61, 0.355, 1)",
+      "the settle glides on a plain smooth ease without overshoot"
+    );
     assert
       .dom(".dbc-banner-carousel__layer.--under")
       .exists("the target keeps travelling until the settle lands");
@@ -1099,6 +1115,79 @@ module("Integration | Component | BannerCarousel", function (hooks) {
     });
     assert.dom(viewport).doesNotHaveClass("dbc-is-settling");
     assert.dom(".dbc-banner-carousel__title").hasText("Home two");
+  });
+
+  test("a committed touch swipe hands the active dot back to the progress bar", async function (assert) {
+    await render(<template><BannerCarousel /></template>);
+    await waitFor(".dbc-banner-carousel");
+    const viewport = find(".dbc-banner-carousel__viewport");
+    const dots = find(".dbc-banner-carousel__dots");
+    const runBefore = dots.getAttribute("data-autoplay-run");
+
+    await triggerEvent(viewport, "pointerdown", {
+      pointerId: 11,
+      pointerType: "touch",
+      clientX: 900,
+      clientY: 80,
+    });
+    await triggerEvent(viewport, "pointermove", {
+      pointerId: 11,
+      pointerType: "touch",
+      clientX: 140,
+      clientY: 84,
+    });
+    await triggerEvent(viewport, "pointerup", {
+      pointerId: 11,
+      pointerType: "touch",
+      clientX: 130,
+      clientY: 85,
+    });
+
+    // The release eases both travelling layers into place; the committed
+    // banner takes over only once that settle motion has finished.
+    await waitUntil(() => !find(".dbc-banner-carousel__layer.--under"), {
+      timeout: 2000,
+    });
+
+    assert
+      .dom(".dbc-banner-carousel")
+      .hasClass("dbc-is-autoplaying", "autoplay resumes after the swipe");
+    assert.notStrictEqual(
+      dots.getAttribute("data-autoplay-run"),
+      runBefore,
+      "the resumed autoplay is a fresh run"
+    );
+
+    const activeDot = find(".dbc-banner-carousel__dot:nth-child(2)");
+    assert
+      .dom(activeDot)
+      .hasClass("dbc-is-active", "the swiped-to slide owns the active dot");
+    assert.strictEqual(
+      window.getComputedStyle(activeDot, "::before").opacity,
+      "0",
+      "the replaced dot hides instantly instead of lingering"
+    );
+    assert.strictEqual(
+      window.getComputedStyle(activeDot, "::before").transitionProperty,
+      "none",
+      "no transition can be orphaned by the touch gesture"
+    );
+
+    const activeFill = activeDot.querySelector(".dbc-banner-carousel__dot-fill");
+    await waitUntil(() => window.getComputedStyle(activeFill).opacity === "1", {
+      timeout: 2000,
+    });
+    assert.ok(
+      ["dbc-dot-progress", "dbc-dot-progress-alt"].includes(
+        window.getComputedStyle(activeFill, "::after").animationName
+      ),
+      "the progress fill animates on the fresh run"
+    );
+    assert.strictEqual(
+      window.getComputedStyle(activeDot, "::before").height,
+      window.getComputedStyle(activeFill).height,
+      "the capsule matches the unselected dots' thickness"
+    );
   });
 
   test("a short or vertical swipe springs back without changing slides", async function (assert) {
@@ -1206,6 +1295,12 @@ module("Integration | Component | BannerCarousel", function (hooks) {
       timeout: 2000,
     });
     assert.dom(".dbc-banner-carousel__title").hasText("Home one");
+    assert
+      .dom(".dbc-banner-carousel")
+      .hasClass(
+        "dbc-is-autoplaying",
+        "a spring back resumes autoplay on the same slide"
+      );
     assert
       .dom(".dbc-banner-carousel__layer.--under")
       .doesNotExist("the parked neighbour is dropped after the spring back");

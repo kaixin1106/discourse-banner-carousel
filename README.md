@@ -24,6 +24,12 @@ color tokens `--meowpy-surface`, `--meowpy-text`, `--meowpy-border`, and
 `--meowpy-content-width`, `--meowpy-layout-gap`, and `--meowpy-column-gap`.
 Native Discourse fallbacks keep the plugin usable without the MeowPy theme.
 
+Control markers share one thickness token: `--dbc-marker-thickness` sizes the
+unselected dots, the paused active line, and the autoplay progress capsule
+together (0.55rem on the strip below the banner, 0.45rem on the overlaid
+glass pill). A theme overrides that single variable to resize all of them at
+once; the progress capsule can never drift taller than the dots.
+
 ## Local development installation
 
 For a non-containerized Discourse checkout, link the plugin into the checkout
@@ -191,16 +197,23 @@ own motion language.
 `Autoplay interval` accepts a number of seconds (minimum 1, default 5) and
 controls how long each banner stays on screen before the carousel
 automatically switches to the next one; while autoplay runs, the active dot is
-replaced by a short rounded line that fills up as the autoplay progress and
-resets on every slide change. Autoplay keeps running while visitors hover,
+replaced by a capsule-shaped progress bar as tall as the dot itself, whose
+white fill sweeps across over one interval and resets on every slide change.
+The handoff between dot and progress bar is instant and restarts cleanly on
+every resume, so interrupting autoplay with a touch swipe never leaves a stale
+dot next to the bar. Autoplay keeps running while visitors hover,
 focus, or click anywhere in the carousel — only the pause button (remembered
 across page loads on the same device) stops it. Visitors can swipe
 horizontally on touch devices to change banners: the current banner and its
 neighbour travel together under the finger like a film strip, a quick flick
 commits even when the travel distance is short, and lifting the finger eases
-both banners to their resting position (proportional to the remaining
-distance, using the configured easing curve) before the slide swap lands —
-no snapping or hard cuts. A drag also suppresses the tap that would otherwise
+both banners to their resting position on a plain smooth ease-out — never an
+overshooting curve, whatever the transition easing is set to — with a glide
+proportional to the remaining distance and trimmed by the release speed so a
+flick lands with the finger's momentum. The travelling banner casts a soft
+directional shadow towards its target while it moves, before the slide swap
+lands — no snapping or hard cuts. A drag also suppresses the tap that would
+otherwise
 open the banner link underneath the finger. The carousel pauses both rotation
 and background polling while the tab is hidden. Animation, autoplay progress,
 and the Ken Burns effect are disabled when the user prefers reduced motion.

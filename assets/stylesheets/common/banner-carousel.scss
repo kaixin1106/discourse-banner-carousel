@@ -10,6 +10,13 @@
   --dbc-border: var(--meowpy-border, var(--primary-low));
   --dbc-accent: var(--meowpy-brand, var(--tertiary));
   --dbc-card-radius: 0.75rem;
+  // Vertical thickness shared by every control marker: the unselected dots,
+  // the paused active line and the autoplay progress capsule are all cut
+  // from this one dimension, so the capsule can never read taller than the
+  // dots it sits between — and a theme only ever overrides one variable.
+  // (Declared here, not on the controls row, so the overlay variant can
+  // redefine it for its subtree.)
+  --dbc-marker-thickness: 0.55rem;
   background: var(--dbc-surface);
   border: 1px solid var(--dbc-border);
   border-radius: var(--dbc-card-radius);
@@ -59,6 +66,10 @@ html.desktop-view body.has-sidebar-page .dbc-banner-carousel {
   --dbc-animation-easing: cubic-bezier(0.22, 0.61, 0.36, 1);
   --dbc-incoming-start: 100%;
   --dbc-outgoing-end: -100%;
+  // Drag releases ease on their own plain curve instead of the configured
+  // animation easing (which may be "back"): a pager that overshoots its
+  // landing under the finger reads as broken rather than playful.
+  --dbc-drag-settle-easing: cubic-bezier(0.215, 0.61, 0.355, 1);
   // Parallax depth: how far the slide's image lags behind its own layer,
   // expressed as a fraction of the layer width. The same value drives the
   // matching overscan zoom so the image never reveals its edges.
@@ -117,14 +128,15 @@ html.desktop-view body.has-sidebar-page .dbc-banner-carousel {
 
 // Release settle: both travelling layers glide to their resting position over
 // a per-gesture duration (--dbc-drag-settle-duration, set inline by the
-// component and proportional to the distance still ahead) using the
-// site-wide easing curve. This transition is what turns the lift of a finger
-// into visible motion instead of a hard cut.
+// component and proportional to the distance still ahead, trimmed by the
+// release momentum) using a plain smooth ease-out with no overshoot. This
+// transition is what turns the lift of a finger into visible motion instead
+// of a hard cut.
 .dbc-banner-carousel__viewport.dbc-is-settling {
   .dbc-banner-carousel__layer.--incoming,
   .dbc-banner-carousel__layer.--under {
     transition: transform var(--dbc-drag-settle-duration, 220ms)
-      var(--dbc-animation-easing);
+      var(--dbc-drag-settle-easing);
     will-change: transform;
   }
 }
@@ -160,13 +172,18 @@ html.desktop-view body.has-sidebar-page .dbc-banner-carousel {
 
   // A dragged banner floats above its target from the first pixel of travel,
   // and keeps the floating look through the spring-back settle instead of
-  // dropping the shadow mid-gesture. Both sides cast because a live gesture
-  // can move either way.
-  &.dbc-is-dragging .dbc-banner-carousel__layer.--incoming,
-  &.dbc-is-settling .dbc-banner-carousel__layer.--incoming {
-    box-shadow:
-      -20px 0 40px rgba(0, 0, 0, 0.15),
-      20px 0 40px rgba(0, 0, 0, 0.15);
+  // dropping the shadow mid-gesture. The shadow points one way only — the
+  // side the travelling banner actually moves towards (the drag direction
+  // classes come from the component) — instead of glowing on both sides at
+  // once, which reads as a cheap ambient blur rather than depth.
+  &.dbc-is-dragging.dbc-is-forward .dbc-banner-carousel__layer.--incoming,
+  &.dbc-is-settling.dbc-is-forward .dbc-banner-carousel__layer.--incoming {
+    box-shadow: -20px 0 40px rgba(0, 0, 0, 0.15);
+  }
+
+  &.dbc-is-dragging.dbc-is-backward .dbc-banner-carousel__layer.--incoming,
+  &.dbc-is-settling.dbc-is-backward .dbc-banner-carousel__layer.--incoming {
+    box-shadow: 20px 0 40px rgba(0, 0, 0, 0.15);
   }
 }
 
@@ -681,12 +698,12 @@ html.desktop-view body.has-sidebar-page .dbc-banner-carousel {
   background: var(--dbc-border);
   border-radius: 50%;
   content: "";
-  height: 0.55rem;
+  height: var(--dbc-marker-thickness);
   transition:
     background-color 150ms ease,
     opacity 150ms ease,
     transform 150ms ease;
-  width: 0.55rem;
+  width: var(--dbc-marker-thickness);
 }
 
 .dbc-banner-carousel__dot.dbc-is-active::before {
@@ -695,28 +712,33 @@ html.desktop-view body.has-sidebar-page .dbc-banner-carousel {
 }
 
 // While autoplay runs, the progress line REPLACES the active dot entirely:
-// the dot circle fades out and the pill-shaped line takes its place. The
-// line is the progress track; the accent fill inside it grows over one
+// the dot circle disappears and the capsule-shaped line takes its place. The
+// line is the progress track; the white fill inside it grows over one
 // autoplay interval. Stopping autoplay (pause button or reduced motion)
 // brings the plain dot back.
-.dbc-is-autoplaying .dbc-banner-carousel__dot.dbc-is-active::before {
+//
+// The swap INTO the progress state is instant (transition: none). A touch
+// swipe stops autoplay mid-gesture and resumes it right after the release
+// settle; letting the dot's opacity fade while the viewport layers were still
+// compositing let some touch engines orphan that transition, leaving the
+// progress bar visible next to a dot that never disappeared. An immediate
+// style jump cannot be interrupted. The plain dot's RETURN keeps its gentle
+// fade: the base rule owns the transition again as soon as this one stops
+// matching.
+.dbc-banner-carousel.dbc-is-autoplaying
+  .dbc-banner-carousel__dot.dbc-is-active::before {
   opacity: 0;
-  // Squeeze towards the left edge while handing off to the progress track,
-  // matching the direction the progress fill grows in.
-  transform: scaleX(0.55);
-  transform-origin: left center;
+  transition: none;
 }
 
-// The replacement line: a short fully-rounded pill centered where the dot
-// was, with the accent fill clipped inside it. It restarts naturally
+// The replacement line: a short fully-rounded capsule centered where the dot
+// was, with the progress fill clipped inside it. It restarts naturally
 // whenever the active dot changes.
 .dbc-banner-carousel__dot-fill {
   display: block;
   opacity: 0;
   pointer-events: none;
   position: absolute;
-  // Hidden state mirrors the idle pill's handoff squeeze, so the swap
-  // between dot and progress track reads as one continuous little motion.
   transform: translate(-50%, -50%) scaleX(0.85);
   transform-origin: left center;
   transition:
@@ -725,7 +747,10 @@ html.desktop-view body.has-sidebar-page .dbc-banner-carousel {
 }
 
 .dbc-banner-carousel__dot-fill::after {
-  background: var(--dbc-accent);
+  // White progress, matching the active marker the capsule replaces (the
+  // overlay pill is #fff) instead of pulling the blue theme accent into the
+  // controls.
+  background: #fff;
   border-radius: inherit;
   content: "";
   display: block;
@@ -735,12 +760,15 @@ html.desktop-view body.has-sidebar-page .dbc-banner-carousel {
   width: 100%;
 }
 
+// The track is a capsule exactly as tall as the unselected dots (shared
+// --dbc-marker-thickness), so the swap between "dot" and "progress" never
+// changes the controls' rhythm.
 .dbc-is-autoplaying
   .dbc-banner-carousel__dot.dbc-is-active
   .dbc-banner-carousel__dot-fill {
   background: var(--dbc-border);
   border-radius: 999px;
-  height: 0.25rem;
+  height: var(--dbc-marker-thickness);
   left: 50%;
   opacity: 1;
   overflow: hidden;
@@ -754,6 +782,29 @@ html.desktop-view body.has-sidebar-page .dbc-banner-carousel {
 }
 
 @keyframes dbc-dot-progress {
+  from {
+    transform: scaleX(0);
+  }
+
+  to {
+    transform: scaleX(1);
+  }
+}
+
+// Every autoplay run alternates the fill's animation between two identical
+// keyframe sets, keyed on the dots container's data-autoplay-run attribute
+// (bumped by the component at each genuine start). Replaying the SAME
+// animation name on an element that already finished it is unreliable on
+// touch engines — after a swipe sprang back, the bar could stay frozen —
+// while a changed name always restarts cleanly.
+.dbc-is-autoplaying
+  .dbc-banner-carousel__dots[data-autoplay-run="odd"]
+  .dbc-banner-carousel__dot.dbc-is-active
+  .dbc-banner-carousel__dot-fill::after {
+  animation-name: dbc-dot-progress-alt;
+}
+
+@keyframes dbc-dot-progress-alt {
   from {
     transform: scaleX(0);
   }
@@ -793,6 +844,9 @@ html.desktop-view body.has-sidebar-page .dbc-banner-carousel {
 }
 
 .dbc-banner-carousel.dbc-controls-overlay {
+  // The overlay pill runs slightly slimmer markers than the strip below.
+  --dbc-marker-thickness: 0.45rem;
+
   // Ghost icon buttons: Discourse's default .btn chrome (solid light fill,
   // 6px corners, dark text) fights the dark glass, so it is stripped here and
   // replaced with quiet circular buttons that light up on interaction.
@@ -849,12 +903,12 @@ html.desktop-view body.has-sidebar-page .dbc-banner-carousel {
 
     &::before {
       background: rgba(255, 255, 255, 0.38);
-      height: 0.45rem;
+      height: var(--dbc-marker-thickness);
       transition:
         background-color 150ms ease,
         opacity 150ms ease,
         transform 150ms ease;
-      width: 0.45rem;
+      width: var(--dbc-marker-thickness);
     }
 
     &:hover::before {
@@ -870,15 +924,15 @@ html.desktop-view body.has-sidebar-page .dbc-banner-carousel {
     }
   }
 
-  // While autoplay runs the active pill becomes the progress track. Track and
-  // idle pill share the exact same geometry, so the swap between the two
-  // states is a calm color crossfade with no shape change; the accent fill
-  // inside keeps the theme accent for legibility.
+  // While autoplay runs the active pill becomes the progress track. Track,
+  // idle pill and unselected dots share --dbc-marker-thickness, so the swap
+  // between the states is a calm crossfade with no shape change; the solid
+  // white fill matches the white pill it replaces.
   .dbc-is-autoplaying
     .dbc-banner-carousel__dot.dbc-is-active
     .dbc-banner-carousel__dot-fill {
     background: rgba(255, 255, 255, 0.28);
-    height: 0.45rem;
+    height: var(--dbc-marker-thickness);
     width: 1.15rem;
   }
 }

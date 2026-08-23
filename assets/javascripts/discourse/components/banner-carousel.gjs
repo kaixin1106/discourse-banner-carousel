@@ -52,7 +52,17 @@ export const MAX_ANIMATION_DURATION = 1500;
 export const DRAG_ACTIVATE_PIXELS = 10;
 export const DRAG_COMMIT_MIN_PIXELS = 40;
 export const DRAG_COMMIT_RATIO = 0.18;
-export const DRAG_RESISTANCE = 0.85;
+// How much of the pointer's travel the strip follows. Kept just under 1: the
+// layers read as glued to the finger while a hair of weight keeps contact
+// from feeling frictionless.
+export const DRAG_RESISTANCE = 0.95;
+
+// A release thrown towards the target shortens the settle glide by up to
+// MAX_DRAG_MOMENTUM_TRIM, so the landing picks up the finger's momentum
+// instead of resetting to a fixed pace. The trim grows with the release
+// speed measured in viewport widths per second (DRAG_MOMENTUM_TRIM_RATIO).
+export const DRAG_MOMENTUM_TRIM_RATIO = 0.35;
+export const MAX_DRAG_MOMENTUM_TRIM = 0.4;
 
 // A release faster than this many px/ms counts as a flick and commits even
 // below the distance threshold, like the throw gesture of native carousels.
@@ -201,6 +211,11 @@ export default class BannerCarousel extends Component {
   @tracked transitionDirection;
   @tracked transitionSequence = 0;
   @tracked autoplaying = false;
+  // Counts every genuine autoplay start (initial load included). Its parity
+  // is bound on the dots container as data-autoplay-run so the stylesheet can
+  // alternate the progress animation's name on each resume; replaying an
+  // unchanged animation name on touch engines does not reliably restart it.
+  @tracked autoplayRun = 0;
   @tracked dragOffset = 0;
   @tracked dragActive = false;
   @tracked dragSettling = false;
@@ -327,6 +342,17 @@ export default class BannerCarousel extends Component {
     return `dbc-is-${this.transitionDirection} dbc-transition-${sequence}`;
   }
 
+  // Direction of an in-progress gesture: the neighbour waits on this side of
+  // the strip, so the travelling banner casts its shadow towards it. Reuses
+  // the transition direction classes; the two never apply at once because a
+  // drag starts by clearing any in-flight transition.
+  get dragDirectionClass() {
+    if (!this.dragActive && !this.dragSettling) {
+      return "";
+    }
+    return this.dragUnderSide === 1 ? "dbc-is-forward" : "dbc-is-backward";
+  }
+
   get animationMode() {
     const mode = this.siteSettings.discourse_banner_carousel_animation_mode;
     return ANIMATION_MODES.has(mode) ? mode : "overlay";
@@ -430,6 +456,14 @@ export default class BannerCarousel extends Component {
     );
   }
 
+  // The controls row is a SIBLING of the viewport, not a descendant, so it
+  // cannot inherit the viewport's custom properties. The section carries the
+  // autoplay delay itself so the dot progress animation paces the configured
+  // interval instead of falling back to its default.
+  get sectionStyle() {
+    return htmlSafe(`--dbc-autoplay-delay: ${this.autoplayDelay}ms;`);
+  }
+
   // While a finger drags or a release settles, both travelling layers are
   // positioned directly instead of by keyframes.
   get incomingLayerStyle() {
@@ -454,6 +488,13 @@ export default class BannerCarousel extends Component {
       return AUTOPLAY_DELAY;
     }
     return seconds * 1000;
+  }
+
+  // Parity of the autoplay run counter, consumed by the stylesheet to pick
+  // which of the two identical progress keyframe sets the active dot's fill
+  // animates with (see dbc-dot-progress-alt in the stylesheet).
+  get autoplayRunState() {
+    return this.autoplayRun % 2 === 1 ? "odd" : "even";
   }
 
   @action
@@ -755,6 +796,7 @@ export default class BannerCarousel extends Component {
     if (this.autoplaying && this.timer !== null) {
       return;
     }
+    this.autoplayRun += 1;
     this.autoplaying = true;
     this.timer = window.setInterval(() => this.next(), this.autoplayDelay);
   }
@@ -1054,16 +1096,32 @@ export default class BannerCarousel extends Component {
     }
 
     // Scale the duration to the distance still ahead: a flick that already
-    // covered most of the width snaps in fast, an early release glides.
+    // covered most of the width snaps in fast, an early release glides. A
+    // release thrown towards the target trims that glide further, so the
+    // landing carries the finger's momentum instead of resetting to a fixed
+    // pace; slow or opposing releases keep the full, calm ease.
     const travel = Math.max(
       Math.abs(toOffset - this.dragOffset),
       Math.abs(toUnderOffset - this.dragUnderOffset)
     );
     const fraction =
       this.dragWidth > 0 ? Math.min(1, travel / this.dragWidth) : 0.55;
+    const velocity = this.dragVelocity();
+    const momentumAligned =
+      commits && velocity !== 0 && (direction === "forward") === velocity < 0;
+    // Velocity arrives in px/ms; express it as viewport widths per second so
+    // the trim reads the same on every screen size.
+    const momentum = momentumAligned
+      ? Math.min(
+          MAX_DRAG_MOMENTUM_TRIM,
+          ((Math.abs(velocity) * 1000) / (this.dragWidth || 1)) *
+            DRAG_MOMENTUM_TRIM_RATIO
+        )
+      : 0;
     this.dragSettleDuration = Math.round(
-      MIN_DRAG_SETTLE_MS +
-        (MAX_DRAG_SETTLE_MS - MIN_DRAG_SETTLE_MS) * fraction
+      (MIN_DRAG_SETTLE_MS +
+        (MAX_DRAG_SETTLE_MS - MIN_DRAG_SETTLE_MS) * fraction) *
+        (1 - momentum)
     );
     this.dragSettling = true;
     this.dragOffset = toOffset;
@@ -1181,6 +1239,7 @@ export default class BannerCarousel extends Component {
         aria-roledescription="carousel"
         aria-label={{i18n "discourse_banner_carousel.carousel_label"}}
         tabindex="0"
+        style={{this.sectionStyle}}
         {{on "keydown" this.handleKeydown}}
       >
         <div
@@ -1191,6 +1250,7 @@ export default class BannerCarousel extends Component {
             {{this.parallaxClass}}
             {{this.edgeShadowClass}}
             {{this.transitionClass}}
+            {{this.dragDirectionClass}}
             {{if this.dragActive 'dbc-is-dragging'}}
             {{if this.dragSettling 'dbc-is-settling'}}"
           style={{this.viewportStyle}}
@@ -1275,7 +1335,10 @@ export default class BannerCarousel extends Component {
               @ariaLabel="discourse_banner_carousel.previous"
               @action={{this.previous}}
             />
-            <div class="dbc-banner-carousel__dots">
+            <div
+              class="dbc-banner-carousel__dots"
+              data-autoplay-run={{this.autoplayRunState}}
+            >
               {{#each this.numberedVisibleBanners as |item index|}}
                 <button
                   class="dbc-banner-carousel__dot
